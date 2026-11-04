@@ -153,6 +153,11 @@ tbody tr.click:hover td{background:var(--row-h)}
 .grp .track{height:8px;border-radius:999px;background:var(--row);overflow:hidden}
 .grp .track i{display:block;height:100%;border-radius:999px}
 .grp p{margin:0;font-size:.82rem;color:var(--fg-2);line-height:1.45}
+.grp .kv{display:flex;flex-direction:column;gap:2px;min-width:0}
+.grp .hint{font-size:.74rem;color:var(--fg-3);font-weight:600;line-height:1.3}
+.grp .hrow{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px}
+.grp .hrow .num{font-weight:700;color:var(--fg)}
+.grp p.ref{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:.78rem}
 
 /* Cascada */
 .casc{display:flex;flex-direction:column;gap:12px}
@@ -794,9 +799,13 @@ function vCanal(){
   <div class="grid2"><section class="sec"><div class="sec-h"><h2>Distribución del canal</h2><p>Kg del acta por grupo</p></div><div class="glass pad"><div class="chartbox"><canvas id="cDona" aria-label="Distribución del canal"></canvas></div></div></section>
   <section class="sec"><div class="sec-h"><h2>Utilidad $ por grupo</h2><p>${S.base==='real'?'A precio realizado':'A PMVP'}</p></div><div class="glass pad"><div class="chartbox"><canvas id="cUtil" aria-label="Utilidad por grupo"></canvas></div></div></section></div>`;
   h += `<div class="groups">${GRUPOS.filter(g => D.cls[g]).map(g => { const C = D.cls[g], u = C.venta - C.costo, m = C.venta ? u/C.venta : null; const rc = R.cls[g] ? R.cls[g].kg/R.kgP : null;
-    return `<div class="glass grp"><h3>${CLASES[g].nombre}</h3><span class="big" style="color:var(${CLASE_COLOR[g]})">${fPct(m)}</span><div class="track"><i style="width:${Math.max(0,D.util? u/D.util*100:0)}%;background:var(${CLASE_COLOR[g]})"></i></div>
-    <p><span class="num">${fKg(C.kg)}</span> · <span class="num">${fPct(C.kg/D.kgP)}</span> del canal${!ref&&rc!=null?` · ${pillDesv(C.kg/D.kgP - rc, false, 0.005)}`:''}</p>
-    <p>Venta <span class="num">${fUSD(C.venta,2)}</span> · Utilidad <span class="num">${fUSD(u,2)}</span></p><p><span class="num">${fPct(D.util?u/D.util:null)}</span> de la utilidad total</p></div>`; }).join('')}</div>`;
+    const pct = C.kg/D.kgP, part = D.util ? u/D.util : null;
+    return `<div class="glass grp"><h3>${CLASES[g].nombre}</h3>
+    <div class="kv"><span class="big" style="color:var(${CLASE_COLOR[g]})">${fPct(m)}</span><span class="hint">Margen bruto · utilidad ÷ venta</span></div>
+    <div class="kv"><div class="hrow"><span class="hint">Peso en la utilidad total</span><span class="num">${fPct(part)}</span></div><div class="track" role="img" aria-label="Peso en la utilidad total: ${fPct(part)}"><i style="width:${Math.max(0,(part||0)*100)}%;background:var(${CLASE_COLOR[g]})"></i></div></div>
+    <p>Rendimiento: <b class="num">${nf1.format(pct*100)} kg</b> por cada 100 kg de canal <span class="muted">(<span class="num">${fKg(C.kg)}</span> en total)</span></p>
+    ${!ref&&rc!=null?`<p class="ref" title="Diferencia contra el promedio de todas las actas cargadas (${fPct(pct)} vs. ${fPct(rc)})">${pillDesv(pct - rc, false, 0.005)}<span>vs. promedio de todas las actas (<span class="num">${fPct(rc)}</span>)</span></p>`:''}
+    <p>Venta ${S.base==='real'?'a precio realizado':'a PMVP'} <span class="num">${fUSD(C.venta,2)}</span> · Utilidad <span class="num">${fUSD(u,2)}</span></p></div>`; }).join('')}</div>`;
   const fl = Object.values(D.fams).sort((a,b)=>(CLASES[a.clase]?.orden||9)-(CLASES[b.clase]?.orden||9) || b.kg-a.kg);
   h += `<section class="sec"><div class="sec-h"><h2>Escandallo ${ref?'de referencia':'acumulado'}</h2><p>${ref?'Todas las actas cargadas':'Comparado con la referencia de todas las actas'}</p></div><div class="glass tw"><table><thead><tr><th>Familia</th><th class="n">Kg</th><th class="n">% canal</th><th class="n">Referencia</th><th>Desv.</th><th class="n">Costo VRV $/kg</th><th class="n">Precio $/kg</th><th class="n">Venta $</th><th class="n">Utilidad $</th><th class="n">Margen</th></tr></thead><tbody>
   ${fl.map(F => { const r = R.fams[F.fam] ? R.fams[F.fam].kg/R.kgP : null; const p = F.kg/D.kgP; const nv = F.clase==='MERMA'||F.clase==='GRASA';
