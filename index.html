@@ -204,6 +204,7 @@ input.mini.wide{width:100%;text-align:left;font-family:var(--f-body);padding:8px
 .fgrid h3{font-size:.92rem;margin-bottom:4px}
 .fgrid p{margin:4px 0 0;font-size:.84rem;color:var(--fg-2)}
 .empty{padding:28px 16px;text-align:center;color:var(--fg-2)}
+#vRec table td{white-space:nowrap}
 @media (max-width:560px){.brand h1{font-size:1.3rem}.sel{min-width:140px}.kpi .v{font-size:1.28rem}.hdr{padding:14px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
@@ -376,11 +377,64 @@ const Core = (() => {
 
   /* ---------- Excel: detecta VentasxDpto o Ajustes de Kardex ---------- */
   function headerRow(aoa, must) { for (let r = 0; r < Math.min(aoa.length, 30); r++) { const row = (aoa[r]||[]).map(norm); if (must.every(m => row.some(c => c === m || c.startsWith(m)))) return r; } return -1; }
+  const HDR_REC = ['TIENDA','CODIGO','ARTICULO','CANTIDAD','DIVISA'];
   function tipoExcel(aoa) {
     if (headerRow(aoa, ['MOTIVO','TIENDA','CANT.']) >= 0) return 'AJUSTES';
     if (headerRow(aoa, ['TIENDA','CODIGO','CANT. VENTA']) >= 0) return 'VENTAS';
+    if (headerRow(aoa, HDR_REC) >= 0) return 'RECEPCION';
     return null;
   }
+
+  /* ---------- Excel "Recepción" (hoja Liquidaciones): una fila por artículo y factura de proveedor ----------
+     Tercero · Fecha · Núm. Factura · Tienda · ZONA · Código · Artículo · Cantidad (kg) · Divisa (USD). No trae departamento. */
+  const ZONA_TIENDA = { CABIMAS:'Zulia', PARAMILLO:'Táchira', PIRINEOS:'Táchira', 'PUEBLO NUEVO':'Táchira', ROTARIA:'Táchira', 'SAN JOSECITO':'Táchira',
+    'ALTO CHAMA':'Mérida', EJIDO:'Mérida', 'LA PEDREGOSA':'Mérida', 'LAS AMERICAS':'Mérida', 'SANTA BARBARA':'Mérida', ACARIGUA:'Llanos', BARINAS:'Llanos', GUANARE:'Llanos' };
+  const HIPER = ['ACARIGUA','CABIMAS','EJIDO','ROTARIA','SANTA BARBARA'];
+  const formatoTienda = t => HIPER.includes(t) ? 'Hiper Ahorro' : 'Garzón Supermercados';
+  // Clase de recepción: calidad de canal (A, AA, C u otra despostable), trastes u otros (comprado ya cortado)
+  const CLASES_REC = { A:{ nombre:'Novillo tipo A', canal:true }, AA:{ nombre:'Novillo tipo AA', canal:true }, C:{ nombre:'Novillo tipo C', canal:true },
+    OC:{ nombre:'Otra canal despostable', canal:true }, TR:{ nombre:'Trastes', canal:false }, OT:{ nombre:'Otros (molida, cortes)', canal:false } };
+  function claseRec(nombre) {
+    const n = norm(nombre);
+    if (/TRASTES/.test(n)) return 'TR';
+    if (/NOVILLO.*TIPO AA\b/.test(n)) return 'AA';
+    if (/NOVILLO.*TIPO A\b/.test(n)) return 'A';
+    if (/NOVILLO.*TIPO C\b/.test(n)) return 'C';
+    const p = padreDe(n); if (p && p.canal) return 'OC';
+    return 'OT';
+  }
+  // Solo carne de res: padre de res (canal o trastes) o un corte que el catálogo reconoce y cuyo nombre dice que es res
+  const RE_RES = /CARNE|\bRES\b|NOVILLO|VACUNO|BOVINO|TRASTES|MOLIDA|LAGARTO|LOMITO|SOLOMO|MUCHACHO|PULPA|PULPON|COSTILLA|OSOBUCO|MONDONGO|LENGUA/;
+  function esRes(r, codigosRes, ov) {
+    if (ov && ov[r.c] === 'EXCLUIR') return false;
+    if (codigosRes && codigosRes.has(r.c)) return true;   // código ya visto en VentasxDpto o Kardex de Carnes Rojas
+    const n = norm(r.a);
+    return !!(padreDe(n) || (familiaPorRegla(n) && RE_RES.test(n)));
+  }
+  function filtrarRes(rows, codigosRes, ov) {
+    const ok = [], fuera = new Map();
+    rows.forEach(r => { if (esRes(r, codigosRes, ov)) ok.push(r); else fuera.set(r.a, (fuera.get(r.a) || 0) + 1); });
+    return { ok, descartadas: rows.length - ok.length, arts: [...fuera.entries()].sort((a,b) => b[1] - a[1]) };
+  }
+  function parseRecepcion(aoa) {
+    const h = headerRow(aoa, HDR_REC);
+    if (h < 0) throw new Error('No encontré la fila de encabezados (Tienda, Código, Artículo, Cantidad, Divisa…). ¿Es la hoja Liquidaciones del archivo de recepción?');
+    const H = aoa[h].map(norm); const ix = (...ks) => { for (const k of ks) { const i = H.findIndex(c => c === k || c.startsWith(k)); if (i >= 0) return i; } return -1; };
+    const C = { prov:ix('TERCERO','PROVEEDOR'), f:ix('FECHA'), fac:ix('NUM. FACTURA','NUMERO FACTURA','FACTURA','NRO. FACTURA','N° FACTURA'), t:ix('TIENDA'), z:ix('ZONA'), c:ix('CODIGO'), a:ix('ARTICULO'), kg:ix('CANTIDAD'), usd:ix('DIVISA') };
+    const faltan = Object.entries(C).filter(([k,v]) => v < 0 && k !== 'z').map(([k]) => ({ prov:'Tercero', f:'Fecha', fac:'Núm. Factura', t:'Tienda', c:'Código', a:'Artículo', kg:'Cantidad', usd:'Divisa' })[k]);
+    if (faltan.length) throw new Error('Faltan columnas: ' + faltan.join(', '));
+    const m = new Map(); let filas = 0;
+    for (let r = h+1; r < aoa.length; r++) {
+      const R = aoa[r]; if (!R || R[C.t] == null || R[C.c] == null || R[C.f] == null || R[C.fac] == null) continue;
+      const kg = num(R[C.kg]), usd = num(R[C.usd]); if (!kg && !usd) continue;
+      const x = { prov:norm(R[C.prov]), f:fechaCel(R[C.f]), fac:String(R[C.fac]).trim(), t:norm(R[C.t]), z:C.z >= 0 ? norm(R[C.z]) : '', c:String(R[C.c]).trim(), a:String(R[C.a] ?? '').trim(), kg, usd };
+      const k = keyRec(x); filas++;
+      if (m.has(k)) { const y = m.get(k); y.kg += kg; y.usd += usd; } else m.set(k, x);   // misma factura y artículo repetidos: se suman
+    }
+    const out = [...m.values()];
+    return { rows: out, filas, sumadas: filas - out.length };
+  }
+  const keyRec = r => `${r.t}|${r.prov}|${r.fac}|${r.c}`;
   const fechaCel = f => {
     if (f instanceof Date) return `${f.getFullYear()}-${String(f.getMonth()+1).padStart(2,'0')}-${String(f.getDate()).padStart(2,'0')}`;
     if (typeof f === 'number') return new Date(Math.round((f - 25569) * 864e5)).toISOString().slice(0,10);
@@ -519,6 +573,7 @@ const Core = (() => {
   }
 
   return { TIENDAS, FAMILIAS, CLASES, PADRES, MOTIVO_CLASES, DEPTOS, esDepto, filtrarDepto, norm, num, padreDe, familiaPorRegla, kgPorUnidad, motivoClase, tipoExcel,
+    ZONA_TIENDA, HIPER, formatoTienda, CLASES_REC, claseRec, esRes, filtrarRes, parseRecepcion, keyRec,
     parseDesposte, validarDesposte, parseVentas, parseAjustes, clasificarArticulo, factorKg, kpiDesposte, aggVentas, aggAjustes, mermaTotal, famClase, famCanal, sum };
 })();
 
@@ -553,14 +608,14 @@ const DB = { db:null,
   async get(k){ if(!this.db) return undefined; try { return await new Promise((res, rej) => { const r = this.db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); } catch(e){ return undefined; } },
   async set(k, v){ if(!this.db) return; try { await new Promise((res, rej) => { const t = this.db.transaction('kv','readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); } catch(e){} }
 };
-const S = { despostes:[], ventas:[], ajustes:[], ov:{}, ovMot:{}, est:{}, tienda:'*', mes:'*', tab:'panel', sel:null, canal:'REF', base:'lista', log:[], confirm:null };
-const VIEWS = [['panel','Panel general'],['canal','Desposte en canal'],['despostes','Últimos despostes'],['mensual','Promedio mensual'],['kardex','Merma Kardex'],['cruce','Cruce compra · venta'],['carga','Cargar archivos'],['catalogo','Catálogo y fórmulas']];
+const S = { despostes:[], ventas:[], ajustes:[], recepciones:[], ov:{}, ovMot:{}, est:{}, tienda:'*', mes:'*', tab:'panel', sel:null, canal:'REF', base:'lista', log:[], confirm:null };
+const VIEWS = [['panel','Panel general'],['canal','Desposte en canal'],['despostes','Últimos despostes'],['mensual','Promedio mensual'],['kardex','Merma Kardex'],['cruce','Cruce compra · venta'],['recepcion','Recepción de reses'],['carga','Cargar archivos'],['catalogo','Catálogo y fórmulas']];
 const unpack = (K, rows) => rows.map(a => Object.fromEntries(K.map((k,i)=>[k,a[i]])));
 /* ---------- Supabase (nube) ----------
    Pega aquí la URL y la clave publicable de tu proyecto, o conéctalo desde "Cargar archivos"
    (en ese caso se guarda solo en este navegador). */
 const SUPABASE = { url: 'https://zdjfeevcqhzkwiknnuof.supabase.co', key: 'sb_publishable_kHD7d2Dvv5ZlVf4UpuYMRQ_Ty2Gz2X8' };
-const Cloud = { cfg:null, estado:'local', error:'', pend:[], sync:null,
+const Cloud = { cfg:null, estado:'local', error:'', pend:[], sync:null, recTabla:null,
   init(){ let c = { ...SUPABASE }; try { const s = JSON.parse(localStorage.getItem('tablero-res-sb')||'null'); if (s && s.url && s.key) c = s; } catch(e){}
     this.cfg = (c.url && c.key) ? { url:limpiaUrl(c.url), key:String(c.key).trim() } : null; this.estado = this.cfg ? 'conectando' : 'local'; },
   headers(prefer){ const h = { apikey:this.cfg.key, 'Content-Type':'application/json' }; if (/^eyJ/.test(this.cfg.key)) h.Authorization = 'Bearer ' + this.cfg.key; if (prefer) h.Prefer = prefer; return h; },
@@ -568,7 +623,8 @@ const Cloud = { cfg:null, estado:'local', error:'', pend:[], sync:null,
     let r; try { r = await fetch(`${this.cfg.url}/rest/v1/${path}`, { method, headers:this.headers(prefer), body: body == null ? undefined : JSON.stringify(body) }); }
     catch(e) { throw new Error('No hay conexión con Supabase: sin internet, o la página no permite conexiones externas (la vista previa del chat no las permite).'); }
     if (!r.ok) { let m = r.statusText, code = ''; try { const j = await r.json(); m = j.message || j.hint || m; code = j.code || ''; } catch(e){}
-      const hint = (r.status === 404 || /PGRST20[25]|42P01|does not exist|Could not find/.test(code + ' ' + m)) ? ' Corre primero supabase_tablero_res.sql en el SQL Editor del proyecto.' : (r.status === 401 || r.status === 403) ? ' Revisa que la clave sea la publicable (anon) de ese proyecto.' : '';
+      const sqlF = /recepcion/.test(path) ? 'supabase_recepciones.sql' : 'supabase_tablero_res.sql';
+      const hint = (r.status === 404 || /PGRST20[25]|42P01|does not exist|Could not find/.test(code + ' ' + m)) ? ` Corre primero ${sqlF} en el SQL Editor del proyecto.` : (r.status === 401 || r.status === 403) ? ' Revisa que la clave sea la publicable (anon) de ese proyecto.' : '';
       throw new Error(`Supabase respondió ${r.status}: ${m}.${hint}`); }
     const t = await r.text(); return t ? JSON.parse(t) : null; },
   async all(table, filter, order){ const out = []; for (let off = 0; ; off += 1000) { const rows = await this.req(`${table}?select=*${filter}&order=${order}&limit=1000&offset=${off}`); out.push(...rows); if (rows.length < 1000) return out; } },
@@ -579,6 +635,9 @@ const toV = r => ({ tienda:r.t, codigo:r.c, fecha:r.f, departamento:r.dp||null, 
 const fromV = x => ({ t:x.tienda, c:String(x.codigo), f:x.fecha, dp:x.departamento||'', g:x.grupo||'', a:x.articulo||'', u:x.tipo_articulo||'', kv:+x.kg_venta, cv:+x.costo_venta, sv:+x.venta, kc:+x.kg_compra, sc:+x.compra, pd:+x.promo||0 });
 const fromA = x => ({ t:x.tienda, c:String(x.codigo), a:x.articulo||'', mot:x.motivo, tipo:x.tipo||'', dp:x.departamento||'', g:x.grupo||'', sub:x.subgrupo||'', kg:+x.kg, usd:+x.usd, desde:x.desde, hasta:x.hasta });
 const filaAj = r => ({ t:r.t, c:r.c, a:r.a, mot:r.mot, tipo:r.tipo, dp:r.dp, g:r.g, sub:r.sub, kg:r.kg, usd:r.usd });
+const filaRec = r => ({ tienda:r.t, proveedor:r.prov, factura:r.fac, fecha:r.f, zona:r.z||null, codigo:r.c, articulo:r.a, kg:r.kg, usd:r.usd });
+const fromR = x => ({ t:x.tienda, prov:x.proveedor, fac:String(x.factura), f:x.fecha, z:x.zona||'', c:String(x.codigo), a:x.articulo||'', kg:+x.kg, usd:+x.usd });
+const sinTablaRec = e => /supabase_recepciones\.sql/.test(e && e.message || '');
 const toD = d => ({ id:d.id, tienda:d.tienda, fecha:d.fecha, nombre:d.nombre, merma_kg:d.merma, subtotal:d.subtotal, fuente:d.fuente||null, padres:d.padres, hijos:d.hijos.map(({ fam, ...h }) => h), anulado:false });
 const fromD = x => Core.validarDesposte({ tienda:x.tienda, fecha:x.fecha, nombre:x.nombre||'', merma:+x.merma_kg, subtotal:+x.subtotal, fuente:x.fuente||'', padres:x.padres||[], hijos:x.hijos||[] });
 async function ejecutar(op){
@@ -586,6 +645,7 @@ async function ejecutar(op){
     case 'desp':   return Cloud.upsert('res_despostes', op.rows.map(toD), 'id');
     case 'ven':    return Cloud.upsert('res_ventas', op.rows.map(toV), 'tienda,codigo,fecha');
     case 'aj':     return Cloud.req('rpc/res_reemplazar_ajustes', { method:'POST', body:{ p_desde:op.desde, p_hasta:op.hasta, p_archivo:op.archivo||null, p_filas:op.filas } });
+    case 'rec':    return Cloud.req('rpc/res_reemplazar_recepciones', { method:'POST', body:{ p_desde:op.desde, p_hasta:op.hasta, p_archivo:op.archivo||null, p_filas:op.filas } });
     case 'anular': return Cloud.req(`res_despostes?id=eq.${encodeURIComponent(op.id)}`, { method:'PATCH', body:{ anulado:true }, prefer:'return=minimal' });
     case 'cfg':    return Cloud.upsert('res_config', [{ clave:'ov', valor:S.ov }, { clave:'ovMot', valor:S.ovMot }, { clave:'est', valor:S.est }], 'clave');
     case 'log':    return Cloud.req('res_cargas', { method:'POST', body:op.row, prefer:'return=minimal' });
@@ -596,9 +656,10 @@ async function nube(op){
   if (!Cloud.cfg) return null;
   try { await ejecutar(op); if (!Cloud.pend.length) { Cloud.estado = 'ok'; Cloud.error = ''; Cloud.sync = new Date(); } return true; }
   catch(e) { if (op.k === 'log') return false;   // la bitácora no es crítica: no se encola
+    if (op.k === 'rec' && sinTablaRec(e)) { Cloud.recTabla = false; return 'tabla'; }
     if (!(op.k === 'cfg' && Cloud.pend.some(p => p.k === 'cfg'))) Cloud.pend.push(op); Cloud.estado = 'pendiente'; Cloud.error = e.message; await DB.set('pend', Cloud.pend); return false; }
 }
-async function syncPend(){ const q = Cloud.pend.slice(); Cloud.pend = []; for (const op of q) { try { await ejecutar(op); } catch(e) { Cloud.pend.push(op); Cloud.error = e.message; } } await DB.set('pend', Cloud.pend); return !Cloud.pend.length; }
+async function syncPend(){ const q = Cloud.pend.slice(); Cloud.pend = []; for (const op of q) { try { await ejecutar(op); } catch(e) { if (op.k === 'rec' && sinTablaRec(e)) { Cloud.recTabla = false; continue; } Cloud.pend.push(op); Cloud.error = e.message; } } await DB.set('pend', Cloud.pend); return !Cloud.pend.length; }
 async function cargarNube(){
   Cloud.estado = 'conectando'; pintarEstado();
   try {
@@ -606,6 +667,8 @@ async function cargarNube(){
     const [d, v, a, c] = await Promise.all([ Cloud.all('res_despostes', '&anulado=eq.false', 'id'), Cloud.all('res_ventas', '', 'tienda,codigo,fecha'), Cloud.all('res_ajustes', '&vigente=eq.true', 'id'), Cloud.all('res_config', '', 'clave') ]);
     S.despostes = d.map(fromD); S.ventas = v.map(fromV).filter(r => Core.esDepto(r.dp)); S.ajustes = a.map(fromA).filter(r => Core.esDepto(r.dp));
     const cf = Object.fromEntries(c.map(x => [x.clave, x.valor])); S.ov = cf.ov || {}; S.ovMot = cf.ovMot || {}; S.est = cf.est || {};
+    try { const rc = await Cloud.all('res_recepciones', '&vigente=eq.true', 'id'); Cloud.recTabla = true; S.recepciones = rc.map(fromR); }
+    catch(e) { if (!sinTablaRec(e)) throw e; Cloud.recTabla = false; }   // sin la tabla, la recepción sigue en este navegador
     Cloud.estado = 'ok'; Cloud.error = ''; Cloud.sync = new Date(); dirty(); await save(); return true;
   } catch(e) { Cloud.estado = 'error'; Cloud.error = e.message; return false; }
 }
@@ -613,6 +676,9 @@ async function subirTodo(){
   await ejecutar({ k:'desp', rows:S.despostes }); await ejecutar({ k:'ven', rows:S.ventas });
   const grupos = {}; S.ajustes.forEach(r => (grupos[r.desde + '|' + r.hasta] ||= []).push(r));
   for (const [k, rows] of Object.entries(grupos)) { const [desde, hasta] = k.split('|'); await ejecutar({ k:'aj', desde, hasta, archivo:'Subida desde el navegador', filas:rows.map(filaAj) }); }
+  if (S.recepciones.length) { const fs = S.recepciones.map(r => r.f).sort();   // se intenta siempre: la tabla pudo crearse después
+    try { await ejecutar({ k:'rec', desde:fs[0], hasta:fs[fs.length-1], archivo:'Subida desde el navegador', filas:S.recepciones.map(filaRec) }); Cloud.recTabla = true; }
+    catch(e) { if (!sinTablaRec(e)) throw e; Cloud.recTabla = false; } }
   await ejecutar({ k:'cfg' });
 }
 function estadoNube(){
@@ -626,13 +692,13 @@ function pintarEstado(){ const el = document.getElementById('nube'); if (!el) re
 
 function seedState(){
   S.despostes = JSON.parse(JSON.stringify(SEED.despostes));
-  S.ventas = unpack(SEED.vk, SEED.ventas); S.ajustes = unpack(SEED.ak, SEED.ajustes);
+  S.ventas = unpack(SEED.vk, SEED.ventas); S.ajustes = unpack(SEED.ak, SEED.ajustes); S.recepciones = [];
 }
-async function save(){ await DB.set('state', { despostes:S.despostes, ventas:S.ventas, ajustes:S.ajustes, ov:S.ov, ovMot:S.ovMot, est:S.est, ver:2 }); }
+async function save(){ await DB.set('state', { despostes:S.despostes, ventas:S.ventas, ajustes:S.ajustes, recepciones:S.recepciones, ov:S.ov, ovMot:S.ovMot, est:S.est, ver:3 }); }
 async function load(){
   await DB.open(); const st = await DB.get('state');
-  if (st && (st.despostes?.length || st.ventas?.length || st.ajustes?.length)) {
-    Object.assign(S, { despostes:st.despostes||[], ventas:(st.ventas||[]).filter(r => Core.esDepto(r.dp)), ajustes:(st.ajustes||[]).filter(r => Core.esDepto(r.dp)), ov:st.ov||{}, ovMot:st.ovMot||{}, est:st.est||{} });
+  if (st && (st.despostes?.length || st.ventas?.length || st.ajustes?.length || st.recepciones?.length)) {
+    Object.assign(S, { recepciones:st.recepciones||[], despostes:st.despostes||[], ventas:(st.ventas||[]).filter(r => Core.esDepto(r.dp)), ajustes:(st.ajustes||[]).filter(r => Core.esDepto(r.dp)), ov:st.ov||{}, ovMot:st.ovMot||{}, est:st.est||{} });
     if (!st.ver && !S.ajustes.length) { S.ajustes = unpack(SEED.ak, SEED.ajustes); await save(); }   // datos guardados por la versión 1, que no tenía ajustes
     S.despostes.forEach(d => Core.validarDesposte(d));
   } else seedState();
@@ -914,12 +980,16 @@ function vKardex(){
 }
 
 /* ---------- Cruce ---------- */
+// Kg vendidos de familias de canal; si las actas registran el hueso como merma (sin precio), el hueso vendido no cuenta
+function kgVendidosCanal(m){
+  const actasUsadas = m.D.n ? m.actas : S.despostes; const huesoEnActas = actasUsadas.some(d => d.hijos.some(hh => famDesp(hh)==='HUESO' && hh.precio > 0));
+  return sum(Object.values(m.av.porFam).filter(f => Core.famCanal(f.fam) && (huesoEnActas || f.fam !== 'HUESO')), f => f.kv);
+}
 function vCruce(){
   const R = REF();
   const ts = TIENDAS.filter(t => inT(t,S.tienda) && (S.ventas.some(r=>r.t===t) || S.despostes.some(d=>d.tienda===t)));
   const filas = ts.map(t => { const m = metricas(t, S.mes); const rend = m.D.rend ?? R.rend;
-    const actasUsadas = m.D.n ? m.actas : S.despostes; const huesoEnActas = actasUsadas.some(d => d.hijos.some(hh => famDesp(hh)==='HUESO' && hh.precio > 0));
-    const kgVend = sum(Object.values(m.av.porFam).filter(f => Core.famCanal(f.fam) && (huesoEnActas || f.fam !== 'HUESO')), f => f.kv);
+    const kgVend = kgVendidosCanal(m);
     const prod = rend != null ? m.av.padres.kg * rend : null;
     const disp = prod != null ? prod - Math.max(0, m.aj.K) - Math.max(0, m.aj.consumo) + m.aj.transf : null;
     return { t, m, rend, fuente: m.D.n ? 'tienda' : 'ref', prod, disp, kgVend, idx: disp ? kgVend/disp : null }; }).filter(x => x.m.av.padres.kg || x.kgVend);
@@ -948,10 +1018,328 @@ function vCruce(){
       { label:'Vendido', data: fams.map(f => +((vend[f]||0)/kgV*100).toFixed(1)), backgroundColor:cssv('--s2'), borderRadius:{ topRight:4, bottomRight:4 }, maxBarThickness:14 } ] }, options:o }); }
 }
 
+/* ---------- Recepción de reses ----------
+   Fuente: hoja Liquidaciones (una línea por artículo y factura). Costo $/kg siempre ponderado: Σ USD ÷ Σ kg.
+   Cruce con el desposte por tienda: actas, VentasxDpto y Kardex ya cargados en el tablero. */
+const REC_STD = [0.74, 0.75];   // estándar provisional de rendimiento del acta (análisis del 04/11/2026)
+const REC_TOL = 0.05;           // ± 5 puntos entre acta y rendimiento implícito
+const ZONAS = ['Mérida','Táchira','Llanos','Zulia'];
+const ZCOL = { 'Mérida':'--s1', 'Táchira':'--s3', 'Llanos':'--s2', 'Zulia':'--s5' };
+const RCOL = { A:'--s1', AA:'--s3', C:'--s2', OC:'--s4', TR:'--s5', OT:'--sm' };
+const GREC = { 'Acta inflada':['c','--crit'], 'Débil real':['w','--gold-2'], 'Subregistro':['n','--s5'], 'Consistente':['g','--s1'], 'Referencia':['g','--green'], 'Venta bajo el acta':['w','--s4'], 'Sin venta':['n','--sm'], 'Sin acta':['n','--sm'] };
+const PROV_CORTO = Object.fromEntries(Object.entries({
+  'JUAN DE JESUS GOMEZ GARCIA':'J. de J. Gómez', 'DISTRIBUIDORA TODO IMPORT VZLA , C.A':'Todo Import', 'DISTRIBUCION DE ALIMENTOS C.O COMPAÑIA ANONIMA':'Dist. Alimentos C.O',
+  'AGROPECUARIA BARBACENA, CA':'Agrop. Barbacena', 'EMPRENDIMIENTO LILIA SAAVEDRA':'Lilia Saavedra', 'JOSE GREGORIO MOLINA SILVA':'J. G. Molina',
+  'DISTRIBUIDORA DE ALIMENTOS VENEZOLANOS C.A.':'Dist. Alim. Venezolanos' }).map(([k,v]) => [norm(k), v]));
+const provC = p => PROV_CORTO[p] || (s => s.length > 26 ? s.slice(0, 25).trim() + '…' : s)(titulo(String(p).replace(/,?\s*(C\.?\s?A\.?|COMPA[NÑ]IA ANONIMA|S\.?A\.?)\s*$/,'')).trim());
+const zonaDe = r => Core.ZONA_TIENDA[r.t] || titulo(r.z || 'Sin zona');
+const ppRec = v => { const k = sum(v, r => r.kg); return k ? sum(v, r => r.usd) / k : null; };
+const kgDe = (v, cls) => sum(v.filter(r => cls.includes(r.cl)), r => r.kg);
+const CANAL_REC = ['A','AA','C','OC'];
+const mediana = a => { const x = a.filter(v => v != null && isFinite(v)).sort((p,q) => p-q); if (!x.length) return null; const i = x.length >> 1; return x.length % 2 ? x[i] : (x[i-1] + x[i]) / 2; };
+const fP2 = v => v == null || !isFinite(v) ? '—' : fUSD(v, 2);
+const fPts = v => v == null || !isFinite(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + nf1.format(Math.abs(v * 100));
+const lunes = f => { const d = new Date(f + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
+const recLineas = rows => rows.map(r => { const cl = Core.claseRec(r.a); return { ...r, cl, canal: Core.CLASES_REC[cl].canal, precio: r.kg ? r.usd / r.kg : null, zona: zonaDe(r), pc: provC(r.prov) }; });
+
+// Reglas del análisis del 04/11/2026 (d = implícito − acta)
+function grupoRec(acta, impl){
+  if (acta == null || impl == null) return 'Sin venta';
+  const d = impl - acta;
+  if (d > REC_TOL) return 'Subregistro';                        // la venta implica más de 5 pts sobre el acta
+  if (acta >= 0.75 && -d >= REC_TOL) return 'Acta inflada';      // acta alta que la venta no respalda
+  if (acta < 0.70) return 'Débil real';                          // acta baja que la venta no supera
+  if (Math.abs(d) <= REC_TOL) return 'Consistente';
+  return 'Venta bajo el acta';                                   // acta de 70–75 % con la venta 5 pts o más por debajo
+}
+// Una fila por tienda: costo de la canal recibida × rendimiento del acta y el que respalda la venta
+function cruceRec(all, refC){
+  const R = REF();
+  const out = TIENDAS.map(t => {
+    const v = all.filter(r => r.t === t), canal = v.filter(r => r.canal); if (!canal.length) return null;
+    const kgC = sum(canal, r => r.kg), usdC = sum(canal, r => r.usd), p = usdC / kgC;
+    const byC = Object.entries(canal.reduce((o, r) => (o[r.cl] = (o[r.cl]||0) + r.kg, o), {})).sort((a,b) => b[1]-a[1]);
+    const byP = Object.entries(canal.reduce((o, r) => (o[r.pc] = (o[r.pc]||0) + r.kg, o), {})).sort((a,b) => b[1]-a[1]);
+    const m = metricas(t, S.mes);
+    const acta = m.D.n ? m.D.rend : R.rend, actaRef = !m.D.n;
+    const hayVenta = m.av.tot.kv > 0, kgVend = hayVenta ? kgVendidosCanal(m) : null;
+    const K = Math.max(0, m.aj.K), cons = Math.max(0, m.aj.consumo), tr = m.aj.transf;
+    const impl = kgVend ? (kgVend + K + cons - tr) / kgC : null;
+    const disp = acta != null ? kgC * acta - K - cons + tr : null;
+    const brecha = disp != null && kgVend != null ? disp - kgVend : null;
+    const kgTr = kgDe(v, ['TR']), kgSos = refC == null ? 0 : sum(canal.filter(r => r.cl === 'A' && r.precio <= refC + 0.005), r => r.kg);
+    const base = m.av.padres.kg;
+    return { t, zona: Core.ZONA_TIENDA[t] || '', canal: byC[0][0], prov: byP[0][0], kgC, usdC, p, acta, actaRef, impl, kgVend, K, cons, tr,
+      cvActa: acta ? p / acta : null, cvImpl: impl ? p / impl : null,
+      real: disp && kgVend != null ? kgVend / disp : null, brecha, brechaUsd: brecha != null && acta ? brecha * p / acta : null,
+      pctTr: kgTr / kgC, actaSinTr: acta != null ? acta - kgTr / kgC : null, pctSos: kgSos / kgC,
+      base, difBase: m.av.tot.kv > 0 || base > 0 ? kgC - base : null, grupo: actaRef ? 'Sin acta' : grupoRec(acta, impl) };
+  }).filter(Boolean);
+  // Referencia: la tienda consistente cuya venta respalda mejor su acta (menor |implícito − acta|; a igualdad, más kg)
+  const consis = out.filter(x => x.grupo === 'Consistente' && x.cvImpl).sort((a,b) => Math.abs(a.impl - a.acta) - Math.abs(b.impl - b.acta) || b.kgC - a.kgC);
+  if (consis[0]) consis[0].grupo = 'Referencia';
+  return { filas: out, ref: consis[0] || null };
+}
+
+function vRecepcion(){
+  const per = fMes(S.mes), quien = S.tienda === '*' ? 'Consolidado cadena' : titulo(S.tienda);
+  if (!S.recepciones.length) { $('#view').innerHTML = `<section class="sec"><div class="sec-h"><h2>Recepción de reses</h2></div><div class="glass empty">Todavía no hay recepción cargada. En <b>Cargar archivos</b> suelta el Excel de recepción (por ejemplo Recepcion_Octubre.xlsx, hoja Liquidaciones): el tablero lo reconoce solo.</div></section>`; return; }
+  const all = recLineas(S.recepciones.filter(r => inM(r.f, S.mes)));
+  const L = all.filter(r => inT(r.t, S.tienda));
+  if (!L.length) { $('#view').innerHTML = `<section class="sec"><div class="sec-h"><h2>Recepción de reses · ${esc(quien)} · ${per}</h2></div><div class="glass empty">No hay recepción para este filtro. Prueba con otro período o con el consolidado de la cadena.</div></section>`; return; }
+
+  /* --- Totales y referencias --- */
+  const kg = sum(L, r => r.kg), usd = sum(L, r => r.usd);
+  const A = L.filter(r => r.cl === 'A'), AA = L.filter(r => r.cl === 'AA');
+  const refC = mediana(all.filter(r => r.cl === 'C').map(r => r.precio));          // mediana del Tipo C de la cadena en el período
+  const esSos = r => r.cl === 'A' && refC != null && r.precio <= refC + 0.005;
+  const sos = L.filter(esSos).sort((a,b) => a.f.localeCompare(b.f) || a.fac.localeCompare(b.fac));
+  const facturas = new Set(L.map(r => r.prov + '|' + r.fac)).size;
+  const fa = L.reduce((m,r) => r.f < m ? r.f : m, '9'), fb = L.reduce((m,r) => r.f > m ? r.f : m, '');
+  const byProv = Object.values(L.reduce((o, r) => { const P = o[r.prov] ||= { prov:r.prov, pc:r.pc, v:[] }; P.v.push(r); return o; }, {}))
+    .map(P => { const k = sum(P.v, r => r.kg), cn = kgDe(P.v, CANAL_REC); return { ...P, kg:k, usd:sum(P.v, r => r.usd), fac:new Set(P.v.map(r=>r.fac)).size, pct:k/kg,
+      pA:ppRec(P.v.filter(r=>r.cl==='A')), pAA:ppRec(P.v.filter(r=>r.cl==='AA')), pT:ppRec(P.v.filter(r=>r.cl==='TR')), tr:cn ? kgDe(P.v,['TR'])/cn : null,
+      tiendas:new Set(P.v.map(r=>r.t)).size, zonas:[...new Set(P.v.map(r=>r.zona))].sort() }; }).sort((a,b) => b.kg - a.kg);
+  const top = byProv[0], hhi = sum(byProv, P => (P.pct * 100) ** 2);
+
+  /* --- Sobreprecio del Tipo A: zona más cara vs resto (cadena) o tienda vs resto --- */
+  let sobre = null;
+  const Aall = all.filter(r => r.cl === 'A');
+  if (S.tienda === '*') {
+    const zs = ZONAS.map(z => ({ z, v:Aall.filter(r => r.zona === z) })).filter(x => x.v.length).map(x => ({ ...x, p:ppRec(x.v) })).sort((a,b) => b.p - a.p);
+    if (zs.length > 1) { const Z = zs[0], resto = Aall.filter(r => r.zona !== Z.z && !esSos(r)), pr = ppRec(resto), kz = sum(Z.v, r => r.kg);
+      if (pr != null) sobre = { quien:Z.z, p:Z.p, pr, br:Z.p - pr, kg:kz, usd:(Z.p - pr) * kz, resto:'del resto de la cadena' }; }
+  } else if (A.length) {
+    const resto = Aall.filter(r => r.t !== S.tienda && !esSos(r)), pr = ppRec(resto), pt = ppRec(A), kt = sum(A, r => r.kg);
+    if (pr != null) sobre = { quien:titulo(S.tienda), p:pt, pr, br:pt - pr, kg:kt, usd:(pt - pr) * kt, resto:'de las demás tiendas' };
+  }
+
+  /* --- Cruce con el desposte --- */
+  const CR = cruceRec(all, refC), cr = CR.filas.filter(x => inT(x.t, S.tienda)), ref = CR.ref;
+  const conV = cr.filter(x => x.impl != null);
+  const falt = cr.filter(x => x.brecha > 0 && x.brechaUsd != null).sort((a,b) => b.brechaUsd - a.brechaUsd);
+  const exc = ref ? cr.filter(x => x.cvImpl && x.t !== ref.t).map(x => ({ x, usd:(x.cvImpl - ref.cvImpl) * x.kgVend })).sort((a,b) => b.usd - a.usd)[0] : null;
+  const perfil = ['A','AA'].map(c => { const v = CR.filas.filter(x => x.canal === c); if (!v.length) return null; const kc = sum(v, x => x.kgC), p = sum(v, x => x.usdC) / kc;
+    const vi = v.filter(x => x.impl != null), ki = sum(vi, x => x.kgC), va = v.filter(x => !x.actaRef), ka = sum(va, x => x.kgC);
+    const acta = ka ? sum(va, x => x.acta * x.kgC) / ka : null, impl = ki ? sum(vi, x => x.impl * x.kgC) / ki : null;
+    return { c, n:v.length, kg:kc, p, acta, impl, cvA: acta ? p / acta : null, cvI: impl ? p / impl : null }; }).filter(Boolean);
+  const pA = perfil.find(x => x.c === 'A'), pAA = perfil.find(x => x.c === 'AA');
+  const fuera = cr.filter(x => x.difBase != null && Math.abs(x.difBase) >= Math.max(20, 0.01 * x.kgC));
+
+  let h = `<div id="vRec" style="display:contents"><section class="sec"><div class="sec-h"><h2>Recepción de reses · ${esc(quien)} · ${per}</h2><p>Facturas del ${fFecha(fa)} al ${fFecha(fb)} · hoja Liquidaciones</p></div>
+  <div class="glass note"><span>${[
+    top ? `<b>${esc(top.pc)}</b> entregó el <span class="num">${fPct(top.pct)}</span> de los kg${S.tienda==='*'?' de la cadena':''}.` : '',
+    sobre && sobre.br > 0.005 ? `<b>${esc(sobre.quien)}</b> pagó el novillo tipo A a <span class="num">${fP2(sobre.p)}</span>/kg, <span class="num">${fP2(sobre.br)}</span> por encima ${sobre.resto}: <b class="num">${fUSD(sobre.usd)}</b> adicionales en el período.` : '',
+    sos.length ? `<b>${sos.length}</b> línea(s) facturadas como tipo A tienen precio de tipo C.` : '',
+    falt.length ? `${falt.length === 1 ? esc(titulo(falt[0].t)) + ' deja' : falt.length + ' tiendas dejan'} <span class="num">${fKg(sum(falt, x => x.brecha), 0)}</span> de canal sin vender, valorados en <b class="num">${fUSD(sum(falt, x => x.brechaUsd))}</b> al costo por kg vendible de su acta.` : ''
+  ].filter(Boolean).join(' ')}</span></div>
+  <div class="kpis">
+    ${kpi('Kg recibidos', fKg(kg, 0), `<span class="num">${nf0.format(L.length)}</span> líneas · <span class="num">${new Set(L.map(r=>r.t)).size}</span> tienda(s)`, 'hl')}
+    ${kpi('Monto recibido', fUSD(usd), 'Columna Divisa (USD)')}
+    ${kpi('Costo novillo tipo A', A.length ? fP2(ppRec(A)) : '—', A.length ? `por kg · <span class="num">${fKg(sum(A,r=>r.kg),0)}</span>` : 'sin tipo A en el filtro')}
+    ${kpi('Costo novillo tipo AA', AA.length ? fP2(ppRec(AA)) : '—', AA.length ? `por kg · <span class="num">${fKg(sum(AA,r=>r.kg),0)}</span>` : 'sin tipo AA en el filtro')}
+    ${kpi('Costo prom. todas las líneas', fP2(usd / kg), 'por kg, incluye trastes')}
+    ${kpi('Facturas', nf0.format(facturas), `<span class="num">${byProv.length}</span> proveedor(es) activos`)}
+  </div></section>`;
+
+  /* --- Alertas --- */
+  const card = (cls, tag, tt, big, txt) => `<div class="glass grp" style="border-top:3px solid var(${cls})"><span class="hint" style="text-transform:uppercase;letter-spacing:.08em">${tag}</span><h3>${tt}</h3><span class="big">${big}</span><p>${txt}</p></div>`;
+  const al = [];
+  if (sobre) al.push(card(sobre.br > 0.005 ? '--crit' : '--good', 'Costo', S.tienda === '*' ? 'Sobreprecio del tipo A por zona' : 'Tipo A frente al resto de la cadena', fUSD(sobre.usd),
+    `<b>${esc(sobre.quien)}</b> pagó <span class="num">${fP2(sobre.p)}</span>/kg por <span class="num">${fKg(sobre.kg,0)}</span> de tipo A, frente a <span class="num">${fP2(sobre.pr)}</span>/kg ${sobre.resto.replace(/^del /,'en el ').replace(/^de las /,'en las ')} (sin las líneas a revisar). ${sobre.br > 0.005 ? 'Si la diferencia no es flete, es la mayor palanca de ahorro del período.' : 'Está en o por debajo del resto.'}`));
+  al.push(card(sos.length ? '--gold-2' : '--good', 'Calidad del dato', 'Tipo A facturado a precio de tipo C', nf0.format(sos.length),
+    refC == null ? 'No hay tipo C en el período para comparar.' : `Líneas de tipo A a <span class="num">${fP2(refC)}</span>/kg o menos (mediana del tipo C): <span class="num">${fKg(sum(sos,r=>r.kg),0)}</span> y <span class="num">${fUSD(sum(sos,r=>r.usd))}</span>. Puede ser un código de artículo equivocado que distorsiona el costo y el rendimiento del tipo A. Detalle en Costos.`));
+  if (top) al.push(card('--navy-2', 'Abastecimiento', 'Dependencia de un proveedor', fPct(top.pct),
+    `<b>${esc(top.pc)}</b> abastece <span class="num">${top.tiendas}</span> tienda(s) en <span class="num">${top.zonas.length}</span> zona(s). Índice de concentración HHI: <span class="num">${nf0.format(hhi)}</span> (más de 2.500 es concentración alta).`));
+  h += `<section class="sec"><div class="sec-h"><h2>Alertas y oportunidades</h2></div><div class="groups">${al.join('')}</div></section>`;
+
+  /* --- Rendimiento del desposte y costo real --- */
+  const hall = [];
+  if (falt.length) hall.push(card('--crit', 'Realización', 'Carne comprada que no se vendió', fUSD(sum(falt, x => x.brechaUsd)),
+    falt.length === 1 ? `<b>${esc(titulo(falt[0].t))}</b> deja <span class="num">${fKg(falt[0].brecha,0)}</span> sin vender, valorados al costo por kg vendible de su acta (<span class="num">${fP2(falt[0].cvActa)}</span>).`
+    : `<span class="num">${falt.length}</span> tiendas dejan <span class="num">${fKg(sum(falt, x => x.brecha),0)}</span> sin vender, valorados al costo por kg vendible de su acta. <b>${esc(titulo(falt[0].t))}</b> (<span class="num">${fUSD(falt[0].brechaUsd)}</span>) y <b>${esc(titulo(falt[1].t))}</b> (<span class="num">${fUSD(falt[1].brechaUsd)}</span>) son las mayores.`));
+  if (exc && exc.usd > 0) hall.push(card('--crit', 'Costo por kg vendible', 'Precio caro y rendimiento bajo se suman', fUSD(exc.usd),
+    `<b>${esc(titulo(exc.x.t))}</b> pagó cada kg vendido a <span class="num">${fP2(exc.x.cvImpl)}</span> según el rendimiento que respalda su venta, contra <span class="num">${fP2(ref.cvImpl)}</span> en <b>${esc(titulo(ref.t))}</b>, la tienda de referencia. Es el sobrecosto del período por precio de compra y rendimiento juntos.`));
+  if (pA && pAA && pA.cvA && pAA.cvA) hall.push(card('--navy-2', S.tienda === '*' ? 'Calidad de canal' : 'Calidad de canal · cadena', pAA.cvA > pA.cvA ? 'El AA cuesta más por kg vendible' : 'El AA cuesta menos por kg vendible', fP2(pAA.cvA),
+    `Costo por kg vendible según acta en las tiendas que reciben sobre todo novillo AA, contra <span class="num">${fP2(pA.cvA)}</span> en las de tipo A. Sus actas declaran <span class="num">${fPct(pAA.acta)}</span> contra <span class="num">${fPct(pA.acta)}</span>.${pAA.acta < pA.acta ? ' Un canal superior debería rendir más, no menos.' : ''}`));
+  if (fuera.length) hall.push(card('--gold-2', 'Calidad del dato', 'Canal recibida fuera de la compra del VentasxDpto', fKg(sum(fuera, x => x.difBase), 0),
+    `Diferencia entre los kg de canal de esta recepción y los kg comprados de códigos padre en VentasxDpto, en ${esc(fuera.map(x => titulo(x.t)).join(', '))}. Positivo: recibido que no aparece como compra.`));
+  h += `<section class="sec"><div class="sec-h"><h2>Rendimiento del desposte y costo real</h2><p>Recepción cruzada con las actas, la venta y el Kardex cargados en el tablero</p></div>
+   ${hall.length ? `<div class="groups">${hall.join('')}</div>` : ''}
+   <div class="glass pad"><div class="sec-h" style="margin-bottom:8px"><h2 style="font-size:.98rem">Rendimiento declarado frente al que respalda la venta</h2><p>Círculo vacío: acta · lleno: implícito por la venta · líneas punteadas: estándar provisional ${nf0.format(REC_STD[0]*100)}–${nf0.format(REC_STD[1]*100)} %</p></div>
+    <div class="legend" style="margin-bottom:6px">${Object.keys(GREC).filter(g => cr.some(x => x.grupo === g)).map(g => `<span><i class="dot" style="background:var(${GREC[g][1]})"></i>${g}</span>`).join('')}</div>
+    ${conV.length ? `<div class="chartbox" style="height:${Math.max(220, conV.length * 30 + 70)}px"><canvas id="cRecDumb" aria-label="Rendimiento del acta frente al implícito por tienda"></canvas></div>` : '<div class="empty">Falta VentasxDpto del período para calcular el rendimiento que respalda la venta.</div>'}</div>
+   <div class="grid2"><section class="sec"><div class="glass pad"><div class="sec-h" style="margin-bottom:8px"><h2 style="font-size:.98rem">Precio de la canal y rendimiento del acta</h2><p>Todas las tiendas con acta en el período · curvas punteadas: igual costo por kg vendible</p></div>
+     <div class="chartbox" style="height:320px"><canvas id="cRecScat" aria-label="Precio de la canal frente al rendimiento del acta"></canvas></div></div></section>
+    <section class="sec"><div class="glass tw"><table><thead><tr><th>Canal principal</th><th class="n">Tiendas</th><th class="n">Kg canal</th><th class="n">$/kg canal</th><th class="n">Rend. acta</th><th class="n">Rend. implícito</th><th class="n">$/kg vend. acta</th><th class="n">$/kg vend. implícito</th></tr></thead><tbody>
+     ${perfil.map(x => `<tr><td><i class="dot" style="background:var(${RCOL[x.c]})"></i>Tipo ${x.c}</td><td class="n">${x.n}</td><td class="n">${nf0.format(x.kg)}</td><td class="n">${fP2(x.p)}</td><td class="n">${fPct(x.acta)}</td><td class="n">${fPct(x.impl)}</td><td class="n">${fP2(x.cvA)}</td><td class="n">${fP2(x.cvI)}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">Sin canal tipo A o AA</td></tr>'}
+     </tbody></table></div>
+     <div class="glass note"><span>Tiendas agrupadas por el canal que más reciben; promedios ponderados por kg de canal recibida. <b>$/kg vendible</b> = $/kg de canal ÷ rendimiento: lo que cuesta cada kg que llega a la venta.</span></div></section></div>
+   <div class="glass tw"><table><thead><tr><th>Tienda</th><th>Canal</th><th>Proveedor</th><th class="n">Kg canal</th><th class="n">$/kg canal</th><th class="n">Rend. acta</th><th class="n">Rend. implícito</th><th class="n">Dif. pts</th><th class="n">$/kg vend. acta</th><th class="n">$/kg vend. implícito</th><th class="n">Realización</th><th class="n">Brecha kg</th><th class="n">Brecha USD</th><th class="n">Trastes/canal</th><th class="n">Acta − trastes</th><th class="n">% tipo A a revisar</th><th class="n">Dif. vs VentasxDpto</th><th>Grupo</th></tr></thead><tbody>
+   ${cr.slice().sort((a,b) => ((a.impl ?? 9) - (a.acta ?? 0)) - ((b.impl ?? 9) - (b.acta ?? 0))).map(x => `<tr><td>${esc(titulo(x.t))}</td><td>Tipo ${x.canal === 'OC' ? 'otro' : x.canal}</td><td>${esc(x.prov)}</td><td class="n">${nf0.format(x.kgC)}</td><td class="n">${fP2(x.p)}</td>
+     <td class="n">${fPct(x.acta)}${x.actaRef ? '<span class="muted">†</span>' : ''}</td><td class="n">${fPct(x.impl)}</td><td class="n">${x.impl != null && x.acta != null ? fPts(x.impl - x.acta) : '—'}</td><td class="n">${fP2(x.cvActa)}</td><td class="n">${fP2(x.cvImpl)}</td>
+     <td class="n">${x.real == null ? '—' : `<span class="pill ${x.real < 0.85 ? 'c' : x.real < 0.95 || x.real > 1.05 ? 'w' : 'g'}">${fPct(x.real)}</span>`}</td><td class="n">${x.brecha == null ? '—' : nf0.format(x.brecha)}</td><td class="n">${x.brechaUsd == null ? '—' : fUSD(x.brechaUsd)}</td>
+     <td class="n">${fPct(x.pctTr)}</td><td class="n">${fPct(x.actaSinTr)}</td><td class="n">${x.pctSos ? `<span class="pill w">${fPct(x.pctSos)}</span>` : fPct(0)}</td><td class="n">${x.difBase == null ? '—' : fuera.includes(x) ? `<span class="pill w">${nf0.format(x.difBase)}</span>` : nf0.format(x.difBase)}</td>
+     <td><span class="pill ${GREC[x.grupo][0]}">${x.grupo}</span></td></tr>`).join('')}
+   </tbody></table></div>
+   <div class="glass note"><span><b>Cómo leerlo:</b> rend. implícito = (kg vendidos de canal + merma Kardex + consumo − transformación) ÷ kg de canal recibida: el desposte que la tienda necesita para justificar lo que vendió, mermó y consumió. Disponible = kg canal × rend. acta − merma − consumo ± transformación; brecha = disponible − vendido (negativo es sobreventa); brecha USD = brecha × $/kg vendible del acta.</span>
+   <span><b>Grupos (±${nf0.format(REC_TOL*100)} pts):</b> subregistro = la venta implica más de 5 puntos sobre el acta · acta inflada = acta de 75 % o más que la venta respalda 5 puntos o más abajo · débil real = acta bajo 70 % que la venta no supera · consistente = dentro de ±5 puntos · venta bajo el acta = acta de 70–75 % con la venta 5 puntos o más abajo · referencia = la consistente cuya venta respalda mejor su acta${ref ? ` (${esc(titulo(ref.t))})` : ''}.</span>
+   <span>† Tienda sin actas en el período: usa el rendimiento de referencia de todas las actas (${fPct(REF().rend)}) y no se clasifica. Supuesto: período de ~30 días con cava estable; sin inventario inicial y final la brecha mezcla inventario, pesaje y registro.</span></div></section>`;
+
+  /* --- Proveedores --- */
+  const zp = []; ZONAS.forEach(z => { const vz = A.filter(r => r.zona === z); [...new Set(vz.map(r => r.pc))].forEach(pc => { const v = vz.filter(r => r.pc === pc); zp.push({ z, pc, p:ppRec(v), kg:sum(v,r=>r.kg), n:v.length }); }); });
+  zp.sort((a,b) => b.p - a.p);
+  h += `<section class="sec"><div class="sec-h"><h2>Proveedores</h2><p>Volumen, costo y cobertura de cada tercero</p></div>
+   <div class="grid2"><div class="glass pad"><div class="sec-h" style="margin-bottom:8px"><h2 style="font-size:.98rem">Participación en kg recibidos</h2></div><div class="chartbox" style="height:${Math.max(200, byProv.length * 34 + 50)}px"><canvas id="cRecProv" aria-label="Participación de cada proveedor en los kg recibidos"></canvas></div></div>
+   <div class="glass pad"><div class="sec-h" style="margin-bottom:8px"><h2 style="font-size:.98rem">Costo del tipo A por zona y proveedor</h2><p>USD/kg ponderado · línea punteada: promedio${S.tienda==='*'?' de la cadena':''}</p></div>${zp.length ? `<div class="chartbox" style="height:${Math.max(200, zp.length * 32 + 60)}px"><canvas id="cRecZP" aria-label="Costo del novillo tipo A por zona y proveedor"></canvas></div>` : '<div class="empty">Sin tipo A en el filtro.</div>'}</div></div>
+   <div class="glass tw"><table><thead><tr><th>Proveedor</th><th class="n">Facturas</th><th class="n">Kg</th><th class="n">Monto USD</th><th class="n">% kg</th><th class="n">$/kg tipo A</th><th class="n">$/kg tipo AA</th><th class="n">$/kg trastes</th><th class="n">Trastes/canal</th><th class="n">Tiendas</th><th>Zonas</th></tr></thead><tbody>
+   ${byProv.map(P => `<tr><td title="${esc(titulo(P.prov))}">${esc(P.pc)}</td><td class="n">${P.fac}</td><td class="n">${nf0.format(P.kg)}</td><td class="n">${fUSD(P.usd)}</td><td class="n">${fPct(P.pct)}</td><td class="n">${fP2(P.pA)}</td><td class="n">${fP2(P.pAA)}</td><td class="n">${fP2(P.pT)}</td><td class="n">${fPct(P.tr)}</td><td class="n">${P.tiendas}</td><td>${esc(P.zonas.join(', '))}</td></tr>`).join('')}
+   </tbody></table></div>
+   <div class="glass note"><span>Trastes/canal: kg de trastes por cada 100 kg de canal (tipo A + AA + C) recibidos del mismo proveedor.</span></div></section>`;
+
+  /* --- Zonas (solo consolidado) --- */
+  const zonas = ZONAS.map(z => { const v = L.filter(r => r.zona === z); if (!v.length) return null; const k = sum(v, r => r.kg), cn = kgDe(v, CANAL_REC);
+    const bp = Object.entries(v.reduce((o, r) => (o[r.pc] = (o[r.pc]||0) + r.kg, o), {})).sort((a,b) => b[1]-a[1]);
+    return { z, v, tiendas:new Set(v.map(r=>r.t)).size, kg:k, usd:sum(v,r=>r.usd), pct:k/kg, pA:ppRec(v.filter(r=>r.cl==='A')), pAA:ppRec(v.filter(r=>r.cl==='AA')), tr:cn ? kgDe(v,['TR'])/cn : null, np:bp.length, princ:bp[0][0], pPrinc:bp[0][1]/k }; }).filter(Boolean);
+  const semanas = [...new Set(A.map(r => lunes(r.f)))].sort();
+  h += `<section class="sec"><div class="sec-h"><h2>${S.tienda === '*' ? 'Zonas' : 'Evolución semanal'}</h2><p>${S.tienda === '*' ? 'Mérida, Táchira, Llanos y Zulia' : 'Costo del tipo A de la tienda frente al resto de la cadena'}</p></div>
+   <div class="grid2"><div class="glass pad"><div class="sec-h" style="margin-bottom:8px"><h2 style="font-size:.98rem">Costo semanal del tipo A${S.tienda === '*' ? ' por zona' : ''}</h2><p>USD/kg ponderado por semana (lunes a domingo)</p></div>${semanas.length ? `<div class="chartbox"><canvas id="cRecSem" aria-label="Costo semanal del novillo tipo A"></canvas></div>` : '<div class="empty">Sin tipo A en el filtro.</div>'}</div>
+   ${S.tienda === '*' ? `<div class="glass tw"><table><thead><tr><th>Zona</th><th class="n">Tiendas</th><th class="n">Kg</th><th class="n">Monto USD</th><th class="n">% kg</th><th class="n">$/kg tipo A</th><th class="n">$/kg tipo AA</th><th class="n">Trastes/canal</th><th class="n">Prov.</th><th>Principal</th><th class="n">% principal</th></tr></thead><tbody>
+    ${zonas.sort((a,b) => b.kg - a.kg).map(z => `<tr><td><i class="dot" style="background:var(${ZCOL[z.z]||'--sm'})"></i>${esc(z.z)}</td><td class="n">${z.tiendas}</td><td class="n">${nf0.format(z.kg)}</td><td class="n">${fUSD(z.usd)}</td><td class="n">${fPct(z.pct)}</td><td class="n">${fP2(z.pA)}</td><td class="n">${fP2(z.pAA)}</td><td class="n">${fPct(z.tr)}</td><td class="n">${z.np}</td><td>${esc(z.princ)}</td><td class="n">${fPct(z.pPrinc)}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}</div></section>`;
+
+  /* --- Tiendas --- */
+  const tiendas = TIENDAS.map(t => { const v = L.filter(r => r.t === t); if (!v.length) return null; const k = sum(v, r => r.kg), cn = kgDe(v, CANAL_REC), dias = new Set(v.map(r=>r.f)).size;
+    return { t, zona:Core.ZONA_TIENDA[t]||'', fmt:Core.formatoTienda(t), dias, fac:new Set(v.map(r=>r.prov+'|'+r.fac)).size, kg:k, usd:sum(v,r=>r.usd), kgDia:k/dias, pA:ppRec(v.filter(r=>r.cl==='A')),
+      sh:c => cn ? kgDe(v,[c])/cn : null, tr:cn ? kgDe(v,['TR'])/cn : null, np:new Set(v.map(r=>r.prov)).size, by:Object.fromEntries(Object.keys(Core.CLASES_REC).map(c => [c, kgDe(v,[c])])) }; }).filter(Boolean).sort((a,b) => b.kg - a.kg);
+  const clsUsadas = Object.keys(Core.CLASES_REC).filter(c => L.some(r => r.cl === c));
+  h += `<section class="sec"><div class="sec-h"><h2>Tiendas</h2><p>Volumen, mezcla de calidades y frecuencia de recepción</p></div>
+   <div class="glass pad"><div class="legend" style="margin-bottom:6px">${clsUsadas.map(c => `<span><i class="dot" style="background:var(${RCOL[c]})"></i>${Core.CLASES_REC[c].nombre}</span>`).join('')}</div>
+    <div class="chartbox" style="height:${Math.max(160, tiendas.length * 30 + 50)}px"><canvas id="cRecTdas" aria-label="Kg recibidos por tienda y tipo de carne"></canvas></div></div>
+   <div class="glass tw"><table><thead><tr><th>Tienda</th><th>Zona</th><th>Formato</th><th class="n">Días recep.</th><th class="n">Facturas</th><th class="n">Kg</th><th class="n">Monto USD</th><th class="n">Kg/día</th><th class="n">$/kg tipo A</th><th class="n">% tipo A</th><th class="n">% tipo AA</th><th class="n">% tipo C</th><th class="n">Trastes/canal</th><th class="n">Prov.</th></tr></thead><tbody>
+   ${tiendas.map(x => `<tr class="click" data-rt="${esc(x.t)}"><td>${esc(titulo(x.t))}</td><td>${esc(x.zona)}</td><td>${esc(x.fmt)}</td><td class="n">${x.dias}</td><td class="n">${x.fac}</td><td class="n">${nf0.format(x.kg)}</td><td class="n">${fUSD(x.usd)}</td><td class="n">${nf0.format(x.kgDia)}</td><td class="n">${fP2(x.pA)}</td><td class="n">${fPct(x.sh('A'))}</td><td class="n">${fPct(x.sh('AA'))}</td><td class="n">${fPct(x.sh('C'))}</td><td class="n">${fPct(x.tr)}</td><td class="n">${x.np}</td></tr>`).join('')}
+   </tbody></table></div>
+   <div class="glass note"><span>Kg/día: kg promedio por día con recepción. Los % de calidad son sobre los kg de canal de la tienda. ${S.tienda === '*' ? 'Toca una fila para filtrar el tablero por esa tienda.' : ''}</span></div></section>`;
+
+  /* --- Costos --- */
+  const arts = Object.values(L.reduce((o, r) => { (o[r.a] ||= { a:r.a, cl:r.cl, v:[] }).v.push(r); return o; }, {}))
+    .map(x => ({ ...x, kg:sum(x.v,r=>r.kg), usd:sum(x.v,r=>r.usd), p:ppRec(x.v), mn:Math.min(...x.v.map(r=>r.precio)), md:mediana(x.v.map(r=>r.precio)), mx:Math.max(...x.v.map(r=>r.precio)) })).sort((a,b) => b.usd - a.usd);
+  const tA = [...new Set(A.map(r => r.t))];
+  h += `<section class="sec"><div class="sec-h"><h2>Costos</h2><p>Dispersión de precios y líneas a revisar</p></div>
+   ${A.length ? `<div class="glass pad"><div class="sec-h" style="margin-bottom:8px"><h2 style="font-size:.98rem">Precio de cada línea de tipo A por tienda</h2><p>Cada punto es una línea de factura; en rojo, las de precio igual o menor a la mediana del tipo C</p></div><div class="chartbox" style="height:${Math.max(200, tA.length * 30 + 70)}px"><canvas id="cRecDisp" aria-label="Precio de cada línea de tipo A por tienda"></canvas></div></div>` : ''}
+   <div class="grid2"><section class="sec"><div class="glass tw"><table><thead><tr><th>Artículo</th><th class="n">Líneas</th><th class="n">Kg</th><th class="n">Monto USD</th><th class="n">Ponderado</th><th class="n">Mín.</th><th class="n">Mediana</th><th class="n">Máx.</th></tr></thead><tbody>
+    ${arts.map(x => `<tr><td><i class="dot" style="background:var(${RCOL[x.cl]})"></i>${esc(x.a)}</td><td class="n">${x.v.length}</td><td class="n">${nf0.format(x.kg)}</td><td class="n">${fUSD(x.usd)}</td><td class="n">${fP2(x.p)}</td><td class="n">${fP2(x.mn)}</td><td class="n">${fP2(x.md)}</td><td class="n">${fP2(x.mx)}</td></tr>`).join('')}
+    </tbody></table></div><div class="glass note"><span>Ponderado = USD ÷ kg. Mínimo, mediana y máximo entre líneas de factura.</span></div></section>
+   <section class="sec"><div class="glass tw"><table><thead><tr><th>Factura</th><th>Fecha</th><th>Tienda</th><th>Proveedor</th><th class="n">Kg</th><th class="n">USD</th><th class="n">$/kg</th></tr></thead><tbody>
+    ${sos.map(r => `<tr><td class="num">${esc(r.fac)}</td><td class="num">${fFecha(r.f)}</td><td>${esc(titulo(r.t))}</td><td>${esc(r.pc)}</td><td class="n">${nf1.format(r.kg)}</td><td class="n">${fUSD(r.usd, 2)}</td><td class="n" style="color:var(--crit)">${fP2(r.precio)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Ninguna línea de tipo A con precio de tipo C</td></tr>'}
+    </tbody></table></div><div class="glass note"><span><b>Líneas de tipo A a revisar:</b> precio igual o menor a la mediana del tipo C de la cadena en el período${refC != null ? ` (<span class="num">${fP2(refC)}</span>/kg)` : ''}. Validar contra la factura física y el código de artículo; se reportan tal como vienen, sin reclasificar.</span></div></section></div></section>`;
+
+  /* --- Metodología --- */
+  h += `<section class="sec"><div class="sec-h"><h2>Notas metodológicas</h2></div><div class="glass note">
+   <span><b>Fuente.</b> Excel de recepción, hoja Liquidaciones: una fila por artículo y factura. Kg = Cantidad; USD = Divisa, tomada como costo de factura en dólares sin flete ni impuestos aparte. Solo entra carne de res (códigos de Carnes Rojas ya vistos en VentasxDpto o Kardex, novillos, trastes y cortes de res por nombre).</span>
+   <span><b>Costo $/kg.</b> Siempre ponderado: Σ USD ÷ Σ kg. Las comparaciones de costo se hacen sobre el novillo tipo A, que compran todas las zonas; el costo de todas las líneas depende de la mezcla.</span>
+   <span><b>Canal y trastes.</b> Canal = novillo tipo A + AA + C (y cualquier otra materia prima despostable). Trastes/canal = kg de trastes ÷ kg de canal. Molida y cortes comprados quedan en Otros.</span>
+   <span><b>Zonas y formato.</b> Salen del catálogo de tiendas, no del archivo (la zona PUEBLO NUEVO del ERP es Táchira).</span>
+   <span><b>Sobreprecio.</b> Zona más cara (o la tienda filtrada) frente al resto de la cadena, sin las líneas a revisar. Sobrecosto = brecha × kg de tipo A. No descuenta flete ni diferencias de calidad dentro del tipo A.</span>
+   <span><b>Cruce.</b> Kg de canal y $/kg salen de esta recepción; rendimiento del acta, venta, merma y consumo salen de las actas, VentasxDpto y Kardex del mismo período. Acta − trastes resta los trastes comprados aparte como % de la canal: prueba si se suman a la producción del acta; es una hipótesis, no un hecho.</span>
+   <span><b>Concentración.</b> HHI = Σ (participación en kg de cada proveedor)², de 0 a 10.000.</span></div></section></div>`;
+
+  $('#view').innerHTML = h;
+  document.querySelectorAll('[data-rt]').forEach(tr => tr.onclick = () => { if (S.tienda !== '*') return; S.tienda = tr.dataset.rt; if (S.despostes.some(d => d.tienda === S.tienda)) S.canal = S.tienda; fillFilters(); render(); });
+
+  /* --- Gráficos --- */
+  const C = v => cssv(v), fg3 = C('--fg-3');
+  const hOpts = (fx, label) => { const o = withTip(baseOpts(), label); o.indexAxis = 'y'; const x = o.scales.x; o.scales.x = { ...o.scales.y, ticks:{ ...o.scales.y.ticks, callback:fx } };
+    o.scales.y = { ...x, ticks:{ ...x.ticks, autoSkip:false, font:{ family:FBODY, size:12 } } }; return o; };
+  // Rótulo al final de cada curva de igual costo por kg vendible
+  const isoLbl = { id:'isoLbl', afterDatasetsDraw(ch){ const g = ch.ctx; g.save(); g.font = `11px ${FNUM}`; g.fillStyle = fg3; g.textBaseline = 'middle';
+    ch.data.datasets.forEach((d, i) => { if (!d.iso) return; const pt = ch.getDatasetMeta(i).data.at(-1); if (!pt) return; const t = fP2(d.iso), w = g.measureText(t).width;
+      g.fillText(t, Math.min(pt.x + 4, ch.chartArea.right - w), Math.max(pt.y, ch.chartArea.top + 6)); });
+    // nombre de la tienda junto a cada punto, evitando que se encimen
+    const usados = []; g.font = `11px ${FBODY}`; g.fillStyle = cssv('--fg-2');
+    ch.data.datasets.forEach((d, i) => { if (d.iso) return; ch.getDatasetMeta(i).data.forEach((pt, j) => { const raw = d.data[j], t = titulo(raw.t), w = g.measureText(t).width, r = (Array.isArray(d.pointRadius) ? d.pointRadius[j] : 5) + 3;
+      let x = pt.x + r, y = pt.y; if (x + w > ch.chartArea.right) x = pt.x - r - w;
+      for (let k = 0; k < 6 && usados.some(u => Math.abs(u.y - y) < 12 && x < u.x + u.w && x + w > u.x); k++) y += 12;
+      g.fillText(t, x, y); usados.push({ x, y, w }); }); });
+    g.restore(); } };
+  if (conV.length) {
+    const rows = conV.slice().sort((a,b) => (a.impl - a.acta) - (b.impl - b.acta)), lab = rows.map(x => titulo(x.t));
+    const o = hOpts(v => v + '%', c => c.dataset.type === 'bar' ? null : ` ${c.dataset.label}: ${nf1.format(c.raw)}%`);
+    o.plugins.legend.display = false; o.interaction = { mode:'nearest', axis:'y', intersect:false };
+    const vals = rows.flatMap(x => [x.acta, x.impl]).concat(REC_STD).map(v => v * 100);
+    o.scales.x.min = Math.floor(Math.min(...vals) - 1); o.scales.x.max = Math.ceil(Math.max(...vals) + 1);
+    o.plugins.tooltip.filter = c => c.dataset.type !== 'bar';
+    o.plugins.tooltip.callbacks.title = it => { const x = rows[it[0].dataIndex]; return `${titulo(x.t)} · ${x.grupo}`; };
+    o.plugins.tooltip.callbacks.afterBody = it => { const x = rows[it[0].dataIndex]; return [` Dif.: ${fPts(x.impl - x.acta)} pts`, ` $/kg canal: ${fP2(x.p)}`, ` $/kg vendible (implícito): ${fP2(x.cvImpl)}`, ` Realización: ${fPct(x.real)}`]; };
+    chart('cRecDumb', { type:'bar', data:{ labels:lab, datasets:[
+      { type:'bar', label:'Diferencia', data:rows.map(x => [x.acta * 100, x.impl * 100]), backgroundColor:rows.map(x => C(GREC[x.grupo][1]) + '88'), barThickness:4, borderSkipped:false },
+      { type:'line', label:'Rend. acta', data:rows.map(x => +(x.acta * 100).toFixed(1)), showLine:false, pointRadius:6, pointHoverRadius:7, pointBackgroundColor:C('--glass'), pointBorderColor:fg3, pointBorderWidth:2 },
+      { type:'line', label:'Rend. implícito', data:rows.map(x => +(x.impl * 100).toFixed(1)), showLine:false, pointRadius:6.5, pointHoverRadius:7.5, pointBackgroundColor:rows.map(x => C(GREC[x.grupo][1])), pointBorderColor:rows.map(x => C(GREC[x.grupo][1])) },
+      ...REC_STD.map(s => ({ type:'line', label:`Estándar ${nf0.format(s*100)} %`, data:rows.map(() => s * 100), borderColor:C('--gold-2'), borderDash:[4,4], borderWidth:1.5, pointRadius:0, pointHitRadius:0 }))
+    ] }, options:o });
+  }
+  { // Precio de canal vs rendimiento del acta, con curvas de igual costo por kg vendible
+    const pts = CR.filas.filter(x => !x.actaRef && x.acta);   // siempre la cadena completa, como contexto
+    if (pts.length) {
+      const xs = pts.map(x => x.p), ys = pts.map(x => x.acta * 100);
+      const x0 = Math.min(...xs) - 0.1, x1 = Math.max(...xs) + 0.1, y0 = Math.floor(Math.min(...ys) - 1), y1 = Math.ceil(Math.max(...ys) + 1);
+      const cvs = pts.map(x => x.cvActa), c0 = Math.min(...cvs), c1 = Math.max(...cvs), paso = c1 - c0 > 1.2 ? 0.5 : 0.25;
+      const iso = []; for (let c = Math.ceil(c0 / paso) * paso; c <= c1 + 1e-9; c += paso) iso.push(+c.toFixed(2));
+      const maxKg = Math.max(...pts.map(x => x.kgC));
+      const o = withTip(baseOpts(), c => c.dataset.iso ? ` Costo por kg vendible ${fP2(c.dataset.iso)}` : ` ${titulo(c.raw.t)} · Tipo ${c.raw.canal}: ${fP2(c.raw.x)}/kg canal · acta ${nf1.format(c.raw.y)}% · ${fP2(c.raw.cv)}/kg vendible`);
+      o.interaction = { mode:'nearest', intersect:true }; o.plugins.legend.labels.filter = it => !/^Costo/.test(it.text);
+      o.scales.x = { ...o.scales.x, type:'linear', min:x0, max:x1, title:{ display:true, text:'USD por kg de canal', color:fg3, font:{ family:FBODY, size:11 } }, ticks:{ ...o.scales.x.ticks, callback:v => '$' + nf2.format(v) } };
+      o.scales.y = { ...o.scales.y, min:y0, max:y1, title:{ display:true, text:'Rendimiento del acta', color:fg3, font:{ family:FBODY, size:11 } }, ticks:{ ...o.scales.y.ticks, callback:v => v + '%' } };
+      const ds = ['A','AA','C','OC'].filter(c => pts.some(x => x.canal === c)).map(c => ({ type:'scatter', label:'Canal tipo ' + (c === 'OC' ? 'otro' : c),
+        data:pts.filter(x => x.canal === c).map(x => ({ x:x.p, y:+(x.acta * 100).toFixed(1), t:x.t, canal:c, cv:x.cvActa })), backgroundColor:C(RCOL[c]) + 'CC', borderColor:C(RCOL[c]),
+        pointRadius:pts.filter(x => x.canal === c).map(x => 4 + 9 * Math.sqrt(x.kgC / maxKg)), pointHoverRadius:pts.filter(x => x.canal === c).map(x => 6 + 9 * Math.sqrt(x.kgC / maxKg)) }));
+      iso.forEach(c => ds.push({ type:'line', label:'Costo ' + c, iso:c, data:Array.from({ length:21 }, (_, i) => { const p = x0 + (x1 - x0) * i / 20; return { x:p, y:p / c * 100 }; }).filter(d => d.y >= y0 && d.y <= y1),
+        borderColor:fg3, borderDash:[3,4], borderWidth:1, pointRadius:0, pointHitRadius:4, tension:0 }));
+      chart('cRecScat', { type:'scatter', data:{ datasets:ds }, options:o, plugins:[isoLbl] });
+    }
+  }
+  { const o = hOpts(v => nf0.format(v) + '%', c => ` ${nf1.format(c.raw)}% · ${fKg(byProv[c.dataIndex].kg, 0)} · ${fUSD(byProv[c.dataIndex].usd)} · ${byProv[c.dataIndex].fac} facturas`); o.plugins.legend.display = false;
+    chart('cRecProv', { type:'bar', data:{ labels:byProv.map(P => P.pc), datasets:[{ label:'% de kg', data:byProv.map(P => +(P.pct * 100).toFixed(1)), backgroundColor:byProv.map((P, i) => i ? C('--s3') : C('--navy-2')), borderRadius:{ topRight:4, bottomRight:4 }, maxBarThickness:18 }] }, options:o }); }
+  if (zp.length) { const avg = ppRec(S.tienda === '*' ? Aall : A);
+    const o = hOpts(v => '$' + nf2.format(v), c => c.dataset.type === 'line' ? ` Promedio: ${fP2(c.raw)}` : ` ${fP2(c.raw)}/kg · ${fKg(zp[c.dataIndex].kg, 0)} · ${zp[c.dataIndex].n} líneas`); o.plugins.legend.display = false;
+    o.scales.x.min = Math.floor((Math.min(...zp.map(x => x.p), avg) - 0.15) * 10) / 10;
+    chart('cRecZP', { type:'bar', data:{ labels:zp.map(x => innerWidth < 640 ? [x.z, x.pc] : x.z + ' · ' + x.pc), datasets:[
+      { type:'bar', label:'$/kg tipo A', data:zp.map(x => +x.p.toFixed(3)), backgroundColor:zp.map(x => C(ZCOL[x.z] || '--sm')), borderRadius:{ topRight:4, bottomRight:4 }, maxBarThickness:16 },
+      { type:'line', label:'Promedio', data:zp.map(() => +avg.toFixed(3)), borderColor:C('--gold-2'), borderDash:[4,4], borderWidth:1.5, pointRadius:0, pointHitRadius:0 } ] }, options:o }); }
+  if (semanas.length) {
+    const o = withTip(baseOpts(), c => ` ${c.dataset.label}: ${c.raw == null ? 'sin recepción' : fP2(c.raw)}`); o.scales.y.ticks.callback = v => '$' + nf2.format(v);
+    const desde = w => A.filter(r => lunes(r.f) === w).reduce((m, r) => r.f < m ? r.f : m, '9');   // primera fecha con recepción en esa semana
+    o.plugins.tooltip.callbacks.title = it => 'Semana desde el ' + fFecha(desde(semanas[it[0].dataIndex]));
+    const serie = (lbl, v, col) => ({ label:lbl, data:semanas.map(w => { const x = v.filter(r => lunes(r.f) === w); return x.length ? +ppRec(x).toFixed(3) : null; }), borderColor:C(col), backgroundColor:C(col), tension:0, spanGaps:true, pointRadius:3, borderWidth:2 });
+    const ds = S.tienda === '*' ? ZONAS.filter(z => A.some(r => r.zona === z)).map(z => serie(z, A.filter(r => r.zona === z), ZCOL[z]))
+      : [serie(titulo(S.tienda), A, '--s1'), serie('Resto de la cadena', Aall.filter(r => r.t !== S.tienda), '--sm')];
+    chart('cRecSem', { type:'line', data:{ labels:semanas.map(w => { const f = desde(w); return +f.slice(8,10) + ' ' + MESES[+f.slice(5,7) - 1]; }), datasets:ds }, options:o });
+  }
+  { const o = hOpts(v => nf0.format(v), c => ` ${c.dataset.label}: ${fKg(c.raw, 0)}`); o.plugins.legend.display = false; o.scales.x.stacked = true; o.scales.y.stacked = true;
+    o.plugins.tooltip.callbacks.title = it => { const x = tiendas[it[0].dataIndex]; return `${titulo(x.t)} · ${x.zona} · ${fKg(x.kg, 0)}`; }; o.plugins.tooltip.filter = c => c.raw > 0;
+    chart('cRecTdas', { type:'bar', data:{ labels:tiendas.map(x => titulo(x.t)), datasets:clsUsadas.map(c => ({ label:Core.CLASES_REC[c].nombre, data:tiendas.map(x => Math.round(x.by[c])), backgroundColor:C(RCOL[c]), maxBarThickness:18 })) }, options:o }); }
+  if (A.length) {
+    const ord = tA.map(t => ({ t, p:ppRec(A.filter(r => r.t === t)) })).sort((a,b) => b.p - a.p), idx = Object.fromEntries(ord.map((x, i) => [x.t, i]));
+    const jit = s => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) % 997; return (h / 997 - 0.5) * 0.5; };
+    const maxKg = Math.max(...A.map(r => r.kg)), pts = r => ({ x:+r.precio.toFixed(3), y:idx[r.t] + jit(r.fac + r.c), r });
+    const o = withTip(baseOpts(), c => c.raw.r ? ` Factura ${c.raw.r.fac} · ${fFecha(c.raw.r.f)} · ${c.raw.r.pc} · ${nf1.format(c.raw.r.kg)} kg · ${fP2(c.raw.x)}/kg` : ` ${c.dataset.label}`);
+    o.interaction = { mode:'nearest', intersect:true }; o.plugins.legend.labels.filter = it => /^(Normal|A revisar|Mediana|Promedio)/.test(it.text);
+    o.scales.y = { ...o.scales.y, min:-0.6, max:ord.length - 0.4, reverse:true, ticks:{ ...o.scales.y.ticks, stepSize:1, autoSkip:false, font:{ family:FBODY, size:11 }, callback:v => Number.isInteger(v) && ord[v] ? titulo(ord[v].t) : '' } };
+    o.scales.x = { ...o.scales.x, type:'linear', ticks:{ ...o.scales.x.ticks, callback:v => '$' + nf2.format(v) } };
+    const rad = r => 2.5 + 6 * Math.sqrt(r.kg / maxKg), vline = (v, lbl, col) => ({ type:'line', label:lbl, data:[{ x:v, y:-0.6 }, { x:v, y:ord.length - 0.4 }], borderColor:C(col), borderDash:[4,4], borderWidth:1.5, pointRadius:0, pointHitRadius:0 });
+    const norm_ = A.filter(r => !esSos(r)), mal = A.filter(esSos);
+    const ds = [{ type:'scatter', label:'Normal', data:norm_.map(pts), backgroundColor:C('--s1') + '99', borderColor:C('--s1'), pointRadius:norm_.map(rad) },
+      { type:'scatter', label:'A revisar (precio de tipo C)', data:mal.map(pts), backgroundColor:C('--crit') + 'AA', borderColor:C('--crit'), pointRadius:mal.map(rad) },
+      vline(ppRec(S.tienda === '*' ? Aall : A), `Promedio tipo A ${fP2(ppRec(S.tienda === '*' ? Aall : A))}`, '--gold-2')];
+    if (refC != null) ds.push(vline(refC, `Mediana tipo C ${fP2(refC)}`, '--crit'));
+    chart('cRecDisp', { type:'scatter', data:{ datasets:ds }, options:o });
+  }
+}
+
 /* ---------- Carga ---------- */
 function vCarga(){
   const cov = (rows, tf, fa, fb) => TIENDAS.map(t => { const r = rows.filter(x=>tf(x)===t); return r.length ? { t, n:r.length, a:r.reduce((m,x)=>fa(x)<m?fa(x):m,'9'), b:r.reduce((m,x)=>fb(x)>m?fb(x):m,'') } : null; }).filter(Boolean);
-  const cv = cov(S.ventas, x=>x.t, x=>x.f, x=>x.f), ca = cov(S.ajustes, x=>x.t, x=>x.desde, x=>x.hasta);
+  const cv = cov(S.ventas, x=>x.t, x=>x.f, x=>x.f), ca = cov(S.ajustes, x=>x.t, x=>x.desde, x=>x.hasta), cr = cov(S.recepciones, x=>x.t, x=>x.f, x=>x.f);
   const covT = (rows, lbl) => `<table><thead><tr><th>Tienda</th><th class="n">${lbl}</th><th>Desde</th><th>Hasta</th></tr></thead><tbody>${rows.map(c=>`<tr><td>${esc(titulo(c.t))}</td><td class="n">${nf0.format(c.n)}</td><td class="num">${fFecha(c.a)}</td><td class="num">${fFecha(c.b)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">Sin registros</td></tr>'}</tbody></table>`;
   const en = estadoNube(), cfg = Cloud.cfg || Cloud.draft || { url:'', key:'' };
   let h = `<section class="sec"><div class="sec-h"><h2>Guardado en Supabase</h2><p><span class="chip st-${en.cls}"><i class="dotst"></i>${en.txt}</span></p></div>
@@ -960,17 +1348,20 @@ function vCarga(){
     <div class="row" style="align-items:flex-end;gap:12px"><label class="flab" for="sbUrl">URL del proyecto<input class="mini wide" id="sbUrl" placeholder="https://xxxxxxxx.supabase.co" value="${esc(cfg.url)}" autocomplete="off"></label>
     <label class="flab" for="sbKey">Clave publicable (anon)<input class="mini wide" id="sbKey" placeholder="sb_publishable_… o eyJ…" value="${esc(cfg.key)}" autocomplete="off"></label></div>
     <div class="row"><button class="btn pri" id="sbOk">${Cloud.cfg?'Guardar y probar de nuevo':'Conectar y probar'}</button>${Cloud.cfg?`<button class="btn" id="sbSync">Reintentar y recargar desde Supabase</button><button class="btn" id="sbUp">Subir lo que hay en este navegador</button><button class="btn" id="sbOff">Desconectar este navegador</button>`:''}</div>
-    <p class="muted" style="margin:0;font-size:.8rem">Antes de conectar, corre una vez el archivo <b>supabase_tablero_res.sql</b> en el SQL Editor de tu proyecto. La URL y la clave publicable están en el panel del proyecto, en la sección de API. La clave se guarda solo en este navegador. Con Supabase conectado, nada se borra: quitar un acta la marca como anulada y los ajustes reemplazados quedan como historial. La conexión funciona en la versión publicada en Netlify; la vista previa del chat no permite conexiones externas.</p>
+    <p class="muted" style="margin:0;font-size:.8rem">Antes de conectar, corre una vez el archivo <b>supabase_tablero_res.sql</b> en el SQL Editor de tu proyecto (y <b>supabase_recepciones.sql</b> para la recepción de reses). La URL y la clave publicable están en el panel del proyecto, en la sección de API. La clave se guarda solo en este navegador. Con Supabase conectado, nada se borra: quitar un acta la marca como anulada y los ajustes reemplazados quedan como historial. La conexión funciona en la versión publicada en Netlify; la vista previa del chat no permite conexiones externas.</p>
    </div></section>
-  <section class="sec"><div class="glass drop" id="drop"><h3>Arrastra aquí los archivos del mes</h3><p class="muted" style="margin:0">Actas de desposte en PDF (Reporte de Producción), ventas y compras (VentasxDpto) y ajustes (Ajustes de Kardex) en Excel. Puedes soltar varios a la vez; el tipo se reconoce solo.</p>
+  <section class="sec"><div class="glass drop" id="drop"><h3>Arrastra aquí los archivos del mes</h3><p class="muted" style="margin:0">Actas de desposte en PDF (Reporte de Producción), ventas y compras (VentasxDpto), ajustes (Ajustes de Kardex) y recepción de reses (hoja Liquidaciones) en Excel. Puedes soltar varios a la vez; el tipo se reconoce solo.</p>
     <div class="row"><label class="btn pri" for="file">Elegir archivos</label><input id="file" type="file" multiple accept=".pdf,.xlsx,.xls,.csv" hidden></div>
-    <p class="muted" style="margin:0;font-size:.8rem">Nada se duplica: un acta repetida (tienda, documento y fecha) se reemplaza; las ventas se actualizan por tienda + código + día; los ajustes de una tienda se reemplazan cuando el nuevo rango se solapa con el anterior.</p></div>
+    <p class="muted" style="margin:0;font-size:.8rem">Nada se duplica: un acta repetida (tienda, documento y fecha) se reemplaza; las ventas se actualizan por tienda + código + día; los ajustes de una tienda se reemplazan cuando el nuevo rango se solapa con el anterior; la recepción de una tienda se reemplaza entre la primera y la última fecha del archivo nuevo.</p></div>
     ${S.log.length?`<div class="glass pad log">${S.log.map(l=>`<div><span class="pill ${l.ok?'g':'c'}">${l.ok?'Cargado':'Error'}</span><span>${l.msg}</span></div>`).join('')}</div>`:''}</section>
   <section class="sec"><div class="sec-h"><h2>Actas de desposte</h2><p>${S.despostes.length} cargada(s)</p></div><div class="glass tw"><table><thead><tr><th>Fecha</th><th>Tienda</th><th>Doc.</th><th class="n">Kg canal</th><th>Archivo</th><th></th></tr></thead><tbody>
   ${S.despostes.slice().sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(d=>`<tr><td class="num">${fFecha(d.fecha)}</td><td>${esc(titulo(d.tienda))}</td><td class="num">${esc(d.padres.map(p=>p.doc).join(', '))}</td><td class="n">${nf1.format(sum(d.padres,p=>p.kg))}</td><td class="muted" style="font-size:.8rem">${esc(d.fuente||'')}</td><td>${S.confirm===d.id?`<button class="btn dng" data-delok="${esc(d.id)}">Confirmar</button>`:`<button class="btn" data-del="${esc(d.id)}">Quitar</button>`}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">Sin actas</td></tr>'}
   </tbody></table></div></section>
   <div class="grid2"><section class="sec"><div class="sec-h"><h2>Ventas y compras</h2><p>${nf0.format(S.ventas.length)} registros diarios</p></div><div class="glass tw">${covT(cv,'Registros')}</div></section>
   <section class="sec"><div class="sec-h"><h2>Ajustes de Kardex</h2><p>${nf0.format(S.ajustes.length)} movimientos</p></div><div class="glass tw">${covT(ca,'Movimientos')}</div></section></div>
+  <section class="sec"><div class="sec-h"><h2>Recepción de reses</h2><p>${nf0.format(S.recepciones.length)} líneas de factura${Cloud.cfg && Cloud.recTabla === false ? ' · <span class="pill w">solo en este navegador</span>' : ''}</p></div>
+   ${Cloud.cfg && Cloud.recTabla === false ? `<div class="glass note warn"><span><b>Falta la tabla de recepciones en Supabase.</b> Corre una vez <b>supabase_recepciones.sql</b> en el SQL Editor y luego toca "Subir lo que hay en este navegador". Mientras tanto la recepción queda guardada solo aquí.</span></div>` : ''}
+   <div class="glass tw">${covT(cr,'Líneas')}</div></section>
   ${Cloud.cfg ? '' : `<section class="sec"><div class="sec-h"><h2>Datos de este navegador</h2><p>Sin Supabase, los datos viven solo aquí. Datos iniciales: archivos del ${esc(fFecha(SEED.fecha))}.</p></div><div class="row">
    ${S.confirm==='__reset'?`<button class="btn dng" id="resetOk">Sí, volver a los datos iniciales</button><button class="btn" id="cancel">Cancelar</button>`:`<button class="btn" id="reset">Volver a los datos iniciales</button>`}
    ${S.confirm==='__wipe'?`<button class="btn dng" id="wipeOk">Sí, borrar todo</button><button class="btn" id="cancel2">Cancelar</button>`:`<button class="btn dng" id="wipe">Borrar todos los datos</button>`}</div></section>`}`;
@@ -985,12 +1376,12 @@ function vCarga(){
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
   on('sbOk', conectarNube);
   on('sbSync', async () => { await cargarNube(); fillFilters(); render(); });
-  on('sbUp', async () => { try { Cloud.estado='conectando'; pintarEstado(); await subirTodo(); S.log.unshift({ ok:true, msg:'Subí a Supabase todo lo que había en este navegador (actas, ventas, ajustes y configuración). Lo que ya existía no se duplicó.' }); await cargarNube(); } catch(e) { Cloud.estado='error'; Cloud.error=e.message; } fillFilters(); render(); });
+  on('sbUp', async () => { try { Cloud.estado='conectando'; pintarEstado(); await subirTodo(); S.log.unshift({ ok:true, msg:`Subí a Supabase todo lo que había en este navegador (actas, ventas, ajustes${S.recepciones.length && Cloud.recTabla!==false?', recepción':''} y configuración). Lo que ya existía no se duplicó.${S.recepciones.length && Cloud.recTabla===false?' La recepción no subió: falta correr supabase_recepciones.sql.':''}` }); await cargarNube(); } catch(e) { Cloud.estado='error'; Cloud.error=e.message; } fillFilters(); render(); });
   on('sbOff', () => { try { localStorage.removeItem('tablero-res-sb'); } catch(e){} Cloud.cfg = null; Cloud.estado = 'local'; Cloud.error = ''; fillFilters(); render(); });
   on('reset', () => { S.confirm='__reset'; vCarga(); }); on('wipe', () => { S.confirm='__wipe'; vCarga(); });
   on('cancel', () => { S.confirm=null; vCarga(); }); on('cancel2', () => { S.confirm=null; vCarga(); });
   on('resetOk', async () => { seedState(); S.ov={}; S.ovMot={}; S.est={}; S.confirm=null; S.log=[{ok:true,msg:'Datos iniciales restaurados.'}]; dirty(); await save(); fillFilters(); render(); });
-  on('wipeOk', async () => { S.despostes=[]; S.ventas=[]; S.ajustes=[]; S.confirm=null; S.log=[{ok:true,msg:'Se borraron actas, ventas y ajustes.'}]; dirty(); await save(); fillFilters(); render(); });
+  on('wipeOk', async () => { S.despostes=[]; S.ventas=[]; S.ajustes=[]; S.recepciones=[]; S.confirm=null; S.log=[{ok:true,msg:'Se borraron actas, ventas, ajustes y recepción.'}]; dirty(); await save(); fillFilters(); render(); });
 }
 async function conectarNube(){
   const url = limpiaUrl($('#sbUrl').value), key = $('#sbKey').value.trim(); Cloud.draft = { url, key };
@@ -1027,8 +1418,8 @@ async function ingest(files){
           const k = Core.kpiDesposte(d, {}); S.log.unshift({ ok:true, msg:`<b>${esc(f.name)}</b> · acta ${esc(titulo(d.tienda))} ${fFecha(d.fecha)} · <span class="num">${fKg(k.kgPadre)}</span> · rend. <span class="num">${fPct(k.rendVend)}</span> · ${i>=0?'reemplazada':'nueva'}${d.avisos.length?` · <b>avisos:</b> ${esc(d.avisos.join('; '))}`:''}` }); });
         nubeLog(await nube({ k:'desp', rows:ds }), ds.length); nube({ k:'log', row:{ archivo:f.name, tipo:'DESPOSTE', detalle:ds.map(d=>d.id).join(', '), filas:ds.length } });
       } else {
-        const wb = XLSX.read(await f.arrayBuffer(), { cellDates:true }); const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:true });
-        const tipo = Core.tipoExcel(aoa);
+        const wb = XLSX.read(await f.arrayBuffer(), { cellDates:true }); let aoa = null, tipo = null;
+        for (const sn of wb.SheetNames) { const a = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header:1, raw:true }); const t = Core.tipoExcel(a); if (t) { aoa = a; tipo = t; break; } if (!aoa) aoa = a; }
         if (tipo === 'AJUSTES') {
           const todosA = Core.parseAjustes(aoa); if (!todosA.length) throw new Error('el reporte no trae movimientos');
           const FA = Core.filtrarDepto(todosA), rows = FA.ok;
@@ -1047,7 +1438,23 @@ async function ingest(files){
           const tt = [...new Set(rows.map(r=>r.t))]; const fa = rows.reduce((x,r)=>r.f<x?r.f:x,'9'), fb = rows.reduce((x,r)=>r.f>x?r.f:x,'');
           S.log.unshift({ ok:true, msg:`<b>${esc(f.name)}</b> · ventas y compras · ${nf0.format(rows.length)} filas · ${tt.length} tienda(s) · ${fFecha(fa)} al ${fFecha(fb)} · ${nuevos} nuevas, ${act} actualizadas${descartes(FV)}` });
           nubeLog(await nube({ k:'ven', rows }), 1); nube({ k:'log', row:{ archivo:f.name, tipo:'VENTAS', detalle:`${fa} a ${fb}`, filas:rows.length } });
-        } else throw new Error('no reconozco el Excel: espero VentasxDpto (Tienda, Codigo, Cant. Venta) o Ajustes de Kardex (Motivo, Tienda, Cant.)');
+        } else if (tipo === 'RECEPCION') {
+          const P = Core.parseRecepcion(aoa); if (!P.rows.length) throw new Error('la hoja no trae líneas de factura');
+          const cod = new Set(S.ventas.map(r => r.c).concat(S.ajustes.map(r => r.c)));
+          const FR = Core.filtrarRes(P.rows, cod, S.ov), rows = FR.ok;
+          if (!rows.length) throw new Error(`no trae carne de res; artículos en el archivo: ${FR.arts.slice(0,5).map(([a])=>a).join(', ')}${FR.arts.length>5?'…':''}. No se cargó nada.`);
+          const fs = rows.map(r => r.f).sort(), desde = fs[0], hasta = fs[fs.length-1], ts = new Set(rows.map(r => r.t));
+          const antes = S.recepciones.length;
+          const kn = new Set(rows.map(Core.keyRec));
+          S.recepciones = S.recepciones.filter(r => !(ts.has(r.t) && r.f >= desde && r.f <= hasta) && !kn.has(Core.keyRec(r))); const quit = antes - S.recepciones.length;
+          S.recepciones.push(...rows);
+          const nT = [...ts].filter(t => !TIENDAS.includes(t)), kg = sum(rows, r => r.kg), usd = sum(rows, r => r.usd);
+          S.log.unshift({ ok:true, msg:`<b>${esc(f.name)}</b> · recepción de reses ${fFecha(desde)} al ${fFecha(hasta)} · ${nf0.format(rows.length)} líneas · ${new Set(rows.map(r=>r.prov+'|'+r.fac)).size} facturas · ${ts.size} tienda(s) · <span class="num">${fKg(kg,0)}</span> · <span class="num">${fUSD(usd)}</span>${quit?` · reemplazó ${nf0.format(quit)} líneas del mismo rango`:''}${P.sumadas?` · sumó ${P.sumadas} línea(s) repetidas de la misma factura y artículo`:''}${FR.descartadas?` · <b>descartó ${nf0.format(FR.descartadas)} línea(s) que no son carne de res</b> (${FR.arts.slice(0,3).map(([a,n])=>`${esc(a)} ${n}`).join(', ')}${FR.arts.length>3?'…':''})`:''}${nT.length?` · <b>tienda(s) no reconocida(s):</b> ${esc(nT.join(', '))}`:''}` });
+          const rn = await nube({ k:'rec', desde, hasta, archivo:f.name, filas:rows.map(filaRec) });
+          if (rn === 'tabla') S.log[0].msg += ' · <b>solo en este navegador</b>: falta correr supabase_recepciones.sql en Supabase';
+          else { nubeLog(rn, 1); if (rn) Cloud.recTabla = true; }
+          nube({ k:'log', row:{ archivo:f.name, tipo:'RECEPCION', detalle:`${desde} a ${hasta}`, filas:rows.length } });
+        } else throw new Error('no reconozco el Excel: espero VentasxDpto (Tienda, Codigo, Cant. Venta), Ajustes de Kardex (Motivo, Tienda, Cant.) o la recepción de reses (Tienda, Código, Artículo, Cantidad, Divisa)');
       }
     } catch (e) { S.log.unshift({ ok:false, msg:`<b>${esc(f.name)}</b> · ${esc(e.message)}` }); }
   }
@@ -1081,6 +1488,10 @@ Precio = PMVP del acta o venta $/kg de la familia (tienda, mes)</div><p>Margen =
 Margen %  = Utilidad / Subtotal venta</div><p>Coincide con la columna Margen del VentasxDpto.</p></div>
    <div><h3>Realización</h3><div class="formula">Disponible = Kg comprados × Rend_acta − K − Consumo ± Transf.
 Realización = Kg vendidos de canal / Disponible</div><p>Unidades a kg con el peso del nombre (croqueta 400 g = 0,4 kg).</p></div>
+   <div><h3>Costo de recepción y por kg vendible</h3><div class="formula">$/kg canal    = Σ USD (Divisa) / Σ kg (Cantidad), novillo A + AA + C
+$/kg vendible = $/kg canal / Rendimiento</div><p>Con el rendimiento del acta o con el implícito por la venta. Hoja Liquidaciones de la recepción.</p></div>
+   <div><h3>Rendimiento implícito por la venta</h3><div class="formula">Rend_impl = (Kg vendidos canal + K + Consumo − Transf.) / Kg canal recibida
+Grupo: |Rend_impl − Rend_acta| ≤ 5 pts → consistente</div><p>El desposte que respalda lo vendido, mermado y consumido. Supone cava estable en el período.</p></div>
   </div></section>`;
   h += `<div class="grid2"><section class="sec"><div class="sec-h"><h2>Motivos de ajuste de Kardex</h2><p>Define qué entra en la merma</p></div><div class="glass tw"><table><thead><tr><th>Motivo</th><th>Tratamiento</th></tr></thead><tbody>
    ${motivos.map(m => { const cl = Core.motivoClase(m, S.ovMot); return `<tr><td>${esc(m)}</td><td><select class="mini" id="mot-${esc(norm(m).replace(/\W/g,'_'))}" data-mot="${esc(norm(m))}">${Object.entries(MOTIVO_CLASES).map(([k,v])=>`<option value="${k}"${cl===k?' selected':''}>${v.nombre}${v.merma?' (cuenta como merma)':''}</option>`).join('')}</select></td></tr>`; }).join('')||'<tr><td colspan="2" class="muted">Sin ajustes cargados</td></tr>'}
@@ -1104,21 +1515,21 @@ Realización = Kg vendidos de canal / Disponible</div><p>Unidades a kg con el pe
 
 /* ---------- Marco ---------- */
 function fillFilters(){
-  const ts = TIENDAS.filter(t => S.ventas.some(r=>r.t===t) || S.despostes.some(d=>d.tienda===t) || S.ajustes.some(r=>r.t===t));
-  const ms = [...new Set(S.ventas.map(r=>mesDe(r.f)).concat(S.despostes.map(d=>mesDe(d.fecha)), S.ajustes.map(r=>mesDe(r.hasta))))].filter(Boolean).sort().reverse();
+  const ts = TIENDAS.filter(t => S.ventas.some(r=>r.t===t) || S.despostes.some(d=>d.tienda===t) || S.ajustes.some(r=>r.t===t) || S.recepciones.some(r=>r.t===t));
+  const ms = [...new Set(S.ventas.map(r=>mesDe(r.f)).concat(S.despostes.map(d=>mesDe(d.fecha)), S.ajustes.map(r=>mesDe(r.hasta)), S.recepciones.map(r=>mesDe(r.f))))].filter(Boolean).sort().reverse();
   if (S.tienda !== '*' && !ts.includes(S.tienda)) S.tienda = '*';
   if (S.mes !== '*' && !ms.includes(S.mes)) S.mes = '*';
   $('#fTienda').innerHTML = `<option value="*">Consolidado cadena</option>` + ts.map(t=>`<option value="${esc(t)}">${esc(titulo(t))}</option>`).join('');
   $('#fMes').innerHTML = `<option value="*">Todo lo cargado</option>` + ms.map(m=>`<option value="${m}">${fMes(m)}</option>`).join('');
   $('#fTienda').value = S.tienda; $('#fMes').value = S.mes;
   const fb = S.ventas.reduce((m,r)=>r.f>m?r.f:m,'');
-  $('#stamp').innerHTML = `Ventas al <b>${fFecha(fb)}</b> · <b>${S.despostes.length}</b> acta(s) · <b>${nf0.format(S.ajustes.length)}</b> ajustes`;
+  $('#stamp').innerHTML = `Ventas al <b>${fFecha(fb)}</b> · <b>${S.despostes.length}</b> acta(s) · <b>${nf0.format(S.ajustes.length)}</b> ajustes${S.recepciones.length?` · <b>${nf0.format(new Set(S.recepciones.map(r=>r.prov+'|'+r.fac)).size)}</b> facturas de recepción`:''}`;
   pintarEstado();
 }
 function render(){
   $('#tabs').innerHTML = VIEWS.map(([k,l]) => `<button class="tab" role="tab" id="tab-${k}" aria-selected="${S.tab===k}" data-k="${k}">${l}</button>`).join('');
   document.querySelectorAll('.tab').forEach(b => b.onclick = () => { S.tab = b.dataset.k; S.confirm = null; saveUI(); render(); });
-  redraw(({ panel:vPanel, canal:vCanal, despostes:vDespostes, mensual:vMensual, kardex:vKardex, cruce:vCruce, carga:vCarga, catalogo:vCatalogo }[S.tab] || vPanel));
+  redraw(({ panel:vPanel, canal:vCanal, despostes:vDespostes, mensual:vMensual, kardex:vKardex, cruce:vCruce, recepcion:vRecepcion, carga:vCarga, catalogo:vCatalogo }[S.tab] || vPanel));
 }
 $('#fTienda').onchange = e => { S.tienda = e.target.value; if (S.tienda !== '*' && S.despostes.some(d=>d.tienda===S.tienda)) S.canal = S.tienda; render(); };
 $('#fMes').onchange = e => { S.mes = e.target.value; render(); };
