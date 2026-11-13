@@ -2,7 +2,7 @@
    - La página se pide primero a la red (así cada deploy nuevo se ve de inmediato) y queda copia para abrir sin internet.
    - Librerías y fuentes de CDN: se sirven de la copia y se refrescan en segundo plano.
    - Supabase nunca pasa por aquí: los datos siempre se leen y escriben en vivo. */
-const VERSION = 'tablero-res-v1';
+const VERSION = 'tablero-res-v2';   // v2: actas desde Excel Producciones Seleccionadas (sin lector de PDF)
 const BASE = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(BASE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

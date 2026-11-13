@@ -194,6 +194,8 @@ tbody tr.click:hover td{background:var(--row-h)}
 select.mini,input.mini{background:var(--glass-2);border:1px solid var(--glass-line);box-shadow:inset 0 0 0 1px var(--edge);border-radius:7px;padding:4px 6px;font-size:.84rem;max-width:100%}
 input.mini{width:80px;text-align:right;font-family:var(--f-num)}
 input.mini.wide{width:100%;text-align:left;font-family:var(--f-body);padding:8px 10px}
+input.mini.fecha{width:auto;min-width:140px;text-align:left}
+input.mini.fecha:invalid,input.mini.fecha.vacia{box-shadow:inset 0 0 0 1px var(--gold-2)}
 .flab{display:flex;flex-direction:column;gap:4px;font-size:.7rem;font-weight:700;color:var(--fg-3);text-transform:uppercase;letter-spacing:.08em;min-width:0;flex:1 1 280px}
 .dotst{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--fg-3)}
 .st-g .dotst{background:var(--good)} .st-w .dotst{background:var(--gold-2)} .st-c .dotst{background:var(--crit)}
@@ -315,52 +317,76 @@ const Core = (() => {
   function kgPorUnidad(nombre) { const n = norm(nombre); let m = n.match(/(\d+(?:\.\d+)?)\s*KG\b/); if (m) return +m[1]; m = n.match(/(\d+)\s*G(R|RS)?\b/); if (m) return +m[1]/1000; return 0; }
   const isoDMY = s => { const m = String(s||'').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
 
-  /* ---------- PDF "Reporte de Producción" ---------- items: [{p,x,y,w,s}] de pdf.js */
-  function parseDesposte(items, fuente) {
-    const it = items.filter(i => String(i.s).trim()).map(i => ({ ...i, s: String(i.s).trim(), cx: i.x + i.w/2, Y: -i.p*2000 + i.y }));
-    it.sort((a,b) => b.Y - a.Y || a.x - b.x);
-    const lineas = [];
-    for (const i of it) { const L = lineas.find(l => Math.abs(l.Y - i.Y) < 2.5); if (L) L.items.push(i); else lineas.push({ Y:i.Y, items:[i] }); }
-    lineas.forEach(l => { l.items.sort((a,b)=>a.x-b.x); l.txt = l.items.map(i=>i.s).join(' '); });
-    lineas.sort((a,b)=>b.Y-a.Y);
-    const docs = []; let cur = null, seccion = null, cols = null, hdrVals = [];
-    const nuevo = () => ({ tienda:'', nombre:'', merma:0, fecha:'', subtotal:0, padres:[], hijos:[], avisos:[], fuente });
-    const nearest = (i, cs) => { let best=null, d=1e9; for (const c of cs) { const dd = Math.abs(c.cx - i.cx); if (dd < d) { d = dd; best = c; } } return best; };
-    for (const L of lineas) {
-      const t = norm(L.txt);
-      if (/^ORGANIZACION\b/.test(t) && /TIENDA/.test(t)) { if (cur) docs.push(cur); cur = nuevo(); seccion = 'HDR'; cols = L.items.map(i => ({ k: norm(i.s), cx: i.cx })); hdrVals = []; continue; }
-      if (!cur) continue;
-      if (/^PRODUCTOS A UTILIZAR/.test(t)) { seccion = 'MU'; cols = null; continue; }
-      if (/^PRODUCTOS TERMINADOS/.test(t)) { seccion = 'MP'; cols = null; continue; }
-      if (/^TOTAL:|^PAG \d|COPYRIGHT|^GRUPO:|^RIF:|^FECHA:|REPORTE DE PRODUCCION/.test(t)) continue;
-      if (seccion === 'HDR') {
-        for (const i of L.items) { const c = nearest(i, cols); hdrVals.push({ k:c.k, s:i.s }); }
-        const get = k => hdrVals.filter(v => v.k.startsWith(k)).map(v => v.s);
-        cur.tienda = norm(get('TIENDA').join(' '));
-        cur.nombre = get('NOMBRE').join(' ').replace(/\s+/g,' ').trim();
-        cur.merma = num(get('MERMA')[0]);
-        cur.fecha = isoDMY(get('FECHA')[0]);
-        cur.subtotal = num(get('SUBTOTAL')[0]);
-        continue;
-      }
-      if ((seccion === 'MU' || seccion === 'MP') && !cols && /ARTICULO/.test(t)) { cols = L.items.map(i => ({ k: norm(i.s), cx: i.cx })); continue; }
-      if ((seccion === 'MU' || seccion === 'MP') && cols) {
-        const numCols = cols.filter(c => !/^(TIPO|ARTICULO)$/.test(c.k));
-        const row = {}; const txt = [];
-        L.items.forEach((i, idx) => {
-          if (esNum(i.s) && !(seccion==='MP' && idx===0)) { const c = nearest(i, numCols); row[c.k] = i.s; }
-          else if (idx <= 1 && /^[A-Z]{2,3}$/.test(i.s) && !row.TIPO) row.TIPO = i.s;
-          else txt.push(i.s);
-        });
-        if (!txt.length) continue;
-        if (seccion === 'MU') cur.padres.push({ doc: row['NUMERO DOC.'] || '', tipo: row.TIPO || '', art: txt.join(' '), kg: num(row.CANTIDAD), costo: num(row.COSTOS), sub: num(row['SUB TOTAL']) });
-        else cur.hijos.push({ tipo: row.TIPO || '', art: txt.join(' '), costo: num(row.COSTOS), kg: num(row.CANTIDAD), total: num(row.TOTAL), precio: num(row.PRECIO), margen: num(row.MARGEN) });
-      }
-    }
-    if (cur) docs.push(cur);
-    docs.forEach(validarDesposte);
-    return docs;
+  /* ---------- Excel "Producciones Seleccionadas" del ERP ----------
+     Hoja Detalles: una fila por artículo de cada producción (#Doc).
+       Tipo MU = producto a utilizar → padre que se consume (canal / novillo despostable).
+       Tipo MP = producto a producir → cortes hijos, con la línea MERMA PK incluida.
+       Artículo viene como "código - nombre"; Cantidad = kg; Costo y Precio en $/kg; Subtotal Costo = kg × costo.
+     Hoja Resumen (opcional): Estado, % Merma y Margen del ERP por documento → controles y anulaciones.
+     El reporte no trae fecha de producción: se toma de una columna Fecha si existe, del acta ya cargada con el mismo
+     documento, o la indica el usuario antes de guardar. */
+  const HDR_PROD = ['#DOC','PRODUCCION','ARTICULO','TIPO','CANTIDAD'];
+  const HDR_PROD_RES = ['#DOC','TIENDA','NOMBRE','ESTADO'];
+  const esResumenProd = aoa => headerRow(aoa, HDR_PROD_RES) >= 0 && headerRow(aoa, HDR_PROD) < 0;
+  // Números del ERP: llegan como número; si vienen como texto acepta 1.234,56 · 1234,56 · 1,234.56
+  function numX(v) {
+    if (typeof v === 'number') return v;
+    let t = String(v ?? '').trim().replace(/\s/g, ''); if (!t) return 0;
+    if (/,\d+$/.test(t) && (t.includes('.') || /^-?\d+,\d+$/.test(t))) t = t.replace(/\./g, '').replace(',', '.'); else t = t.replace(/,/g, '');
+    const x = parseFloat(t); return isNaN(x) ? 0 : x;
   }
+  function splitArt(s) { const t = String(s ?? '').trim(); const m = t.match(/^(\d{3,})\s*-\s*(.+)$/); return m ? { cod:m[1], art:m[2].trim() } : { cod:'', art:t }; }
+  function colIx(H) { return (...ks) => { for (const k of ks) { let i = H.indexOf(k); if (i < 0) i = H.findIndex(c => c.startsWith(k)); if (i >= 0) return i; } return -1; }; }
+  const ANULADO = /ANUL|INACTIV|ELIMIN|CANCEL/;
+  function parseProducciones(det, res, fuente) {
+    const h = headerRow(det, HDR_PROD);
+    if (h < 0) throw new Error('No encontré la hoja Detalles (#Doc, Producción, Artículo, Tipo, Cantidad…). ¿Es el Excel Producciones Seleccionadas?');
+    const ix = colIx(det[h].map(norm));
+    const C = { doc:ix('#DOC','NUMERO DOC','DOC'), nom:ix('PRODUCCION'), t:ix('TIENDA'), a:ix('ARTICULO'), tipo:ix('TIPO'), kg:ix('CANTIDAD'), pr:ix('PRECIO'), co:ix('COSTO'), sc:ix('SUBTOTAL COSTO'), mg:ix('MARGEN'), f:ix('FECHA') };
+    const req = { doc:'#Doc', t:'Tienda', a:'Artículo', tipo:'Tipo', kg:'Cantidad', pr:'Precio', co:'Costo' };
+    const faltan = Object.keys(req).filter(k => C[k] < 0).map(k => req[k]);
+    if (faltan.length) throw new Error('Faltan columnas en Detalles: ' + faltan.join(', '));
+    // Resumen: estado y controles del ERP por documento
+    const R = new Map();
+    if (res) { const hr = headerRow(res, HDR_PROD_RES); const rx = colIx(res[hr].map(norm));
+      const RC = { doc:rx('#DOC'), t:rx('TIENDA'), nom:rx('NOMBRE'), mg:rx('MARGEN'), me:rx('% MERMA','MERMA'), est:rx('ESTADO'), f:rx('FECHA') };
+      for (let r = hr + 1; r < res.length; r++) { const x = res[r]; if (!x || x[RC.doc] == null || String(x[RC.doc]).trim() === '') continue;
+        R.set(String(x[RC.doc]).trim(), { tienda:norm(x[RC.t]), nombre:RC.nom >= 0 ? String(x[RC.nom] ?? '').trim() : '', margen:RC.mg >= 0 && x[RC.mg] != null ? numX(x[RC.mg]) : null,
+          merma:RC.me >= 0 && x[RC.me] != null ? numX(x[RC.me]) : null, estado:RC.est >= 0 ? norm(x[RC.est]) : '', fecha:RC.f >= 0 && x[RC.f] != null ? fechaCel(x[RC.f]) : '' }); } }
+    const docs = new Map(); let otros = 0;
+    for (let r = h + 1; r < det.length; r++) {
+      const x = det[r]; if (!x || x[C.doc] == null || x[C.a] == null || String(x[C.doc]).trim() === '') continue;
+      const tipo = norm(x[C.tipo]); if (tipo !== 'MU' && tipo !== 'MP') { otros++; continue; }
+      const doc = String(x[C.doc]).trim(), { cod, art } = splitArt(x[C.a]);
+      const kg = numX(x[C.kg]), costo = numX(x[C.co]), precio = numX(x[C.pr]), sc = C.sc >= 0 && x[C.sc] != null ? numX(x[C.sc]) : kg * costo;
+      const d = docs.get(doc) || (docs.set(doc, { tienda:norm(x[C.t]), nombre:C.nom >= 0 ? String(x[C.nom] ?? '').trim() : '', merma:0, fecha:'', subtotal:0, padres:[], hijos:[], avisos:[], fuente }), docs.get(doc));
+      if (!d.fecha && C.f >= 0 && x[C.f] != null && x[C.f] !== '') d.fecha = fechaCel(x[C.f]);
+      if (tipo === 'MU') d.padres.push({ doc, cod, tipo, art, kg, costo, sub:sc, precio });
+      else d.hijos.push({ tipo, cod, art, costo, kg, total:sc, precio, margen:C.mg >= 0 ? numX(x[C.mg]) : 0 });
+    }
+    const out = [], anuladas = [];
+    for (const [doc, d] of docs) {
+      const e = R.get(doc);
+      if (e && ANULADO.test(e.estado)) { anuladas.push({ doc, tienda:d.tienda, estado:e.estado }); continue; }
+      if (!d.nombre && e) d.nombre = e.nombre;
+      if (!d.fecha && e && e.fecha) d.fecha = e.fecha;
+      d.merma = d.hijos.filter(hh => familiaPorRegla(hh.art) === 'MERMA').reduce((s, hh) => s + hh.kg, 0);
+      d.subtotal = d.padres.reduce((s, p) => s + p.sub, 0);
+      validarDesposte(d);
+      // Controles contra el Resumen del ERP (solo al cargar; no se guardan)
+      const kgP = d.padres.reduce((s, p) => s + p.kg, 0);
+      if (e && e.merma != null && kgP && Math.abs(d.merma / kgP * 100 - e.merma) > 0.1) d.avisos.push(`% merma del ERP ${e.merma.toFixed(2)} vs ${(d.merma / kgP * 100).toFixed(2)} calculado`);
+      if (e && e.margen != null) { const vl = d.hijos.filter(hh => hh.precio > 0 && familiaPorRegla(hh.art) !== 'MERMA').reduce((s, hh) => s + hh.kg * hh.precio, 0);
+        const mg = vl ? (1 - d.subtotal / vl) * 100 : null; if (mg != null && Math.abs(mg - e.margen) > 0.5) d.avisos.push(`margen del ERP ${e.margen.toFixed(2)} % vs ${mg.toFixed(2)} % calculado`); }
+      out.push(d);
+    }
+    // Documentos que están solo en el Resumen como anulados (sin líneas en Detalles)
+    for (const [doc, e] of R) if (!docs.has(doc) && ANULADO.test(e.estado)) anuladas.push({ doc, tienda:e.tienda, estado:e.estado });
+    return { docs:out, anuladas, otros, sinFecha:out.filter(d => !d.fecha).length };
+  }
+  // Misma acta = misma tienda y mismos números de documento de los padres (MU)
+  const docsKey = d => [...new Set((d.padres || []).map(p => String(p.doc)))].sort().join('+');
+  const mismoActa = (a, b) => a.tienda === b.tienda && docsKey(a) === docsKey(b);
   function validarDesposte(d) {
     d.avisos = [];
     if (!TIENDAS.includes(d.tienda)) d.avisos.push(`Tienda "${d.tienda}" no reconocida`);
@@ -379,6 +405,7 @@ const Core = (() => {
   function headerRow(aoa, must) { for (let r = 0; r < Math.min(aoa.length, 30); r++) { const row = (aoa[r]||[]).map(norm); if (must.every(m => row.some(c => c === m || c.startsWith(m)))) return r; } return -1; }
   const HDR_REC = ['TIENDA','CODIGO','ARTICULO','CANTIDAD','DIVISA'];
   function tipoExcel(aoa) {
+    if (headerRow(aoa, HDR_PROD) >= 0) return 'DESPOSTE';
     if (headerRow(aoa, ['MOTIVO','TIENDA','CANT.']) >= 0) return 'AJUSTES';
     if (headerRow(aoa, ['TIENDA','CODIGO','CANT. VENTA']) >= 0) return 'VENTAS';
     if (headerRow(aoa, HDR_REC) >= 0) return 'RECEPCION';
@@ -574,7 +601,7 @@ const Core = (() => {
 
   return { TIENDAS, FAMILIAS, CLASES, PADRES, MOTIVO_CLASES, DEPTOS, esDepto, filtrarDepto, norm, num, padreDe, familiaPorRegla, kgPorUnidad, motivoClase, tipoExcel,
     ZONA_TIENDA, HIPER, formatoTienda, CLASES_REC, claseRec, esRes, filtrarRes, parseRecepcion, keyRec,
-    parseDesposte, validarDesposte, parseVentas, parseAjustes, clasificarArticulo, factorKg, kpiDesposte, aggVentas, aggAjustes, mermaTotal, famClase, famCanal, sum };
+    parseProducciones, esResumenProd, mismoActa, docsKey, validarDesposte, parseVentas, parseAjustes, clasificarArticulo, factorKg, kpiDesposte, aggVentas, aggAjustes, mermaTotal, famClase, famCanal, sum };
 })();
 
 
@@ -608,7 +635,7 @@ const DB = { db:null,
   async get(k){ if(!this.db) return undefined; try { return await new Promise((res, rej) => { const r = this.db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); } catch(e){ return undefined; } },
   async set(k, v){ if(!this.db) return; try { await new Promise((res, rej) => { const t = this.db.transaction('kv','readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); } catch(e){} }
 };
-const S = { despostes:[], ventas:[], ajustes:[], recepciones:[], ov:{}, ovMot:{}, est:{}, tienda:'*', mes:'*', tab:'panel', sel:null, canal:'REF', base:'lista', log:[], confirm:null };
+const S = { despostes:[], pendDesp:[], ventas:[], ajustes:[], recepciones:[], ov:{}, ovMot:{}, est:{}, tienda:'*', mes:'*', tab:'panel', sel:null, canal:'REF', base:'lista', log:[], confirm:null };
 const VIEWS = [['panel','Panel general'],['canal','Desposte en canal'],['despostes','Últimos despostes'],['mensual','Promedio mensual'],['kardex','Merma Kardex'],['cruce','Cruce compra · venta'],['recepcion','Recepción de reses'],['carga','Cargar archivos'],['catalogo','Catálogo y fórmulas']];
 const unpack = (K, rows) => rows.map(a => Object.fromEntries(K.map((k,i)=>[k,a[i]])));
 /* ---------- Supabase (nube) ----------
@@ -694,11 +721,11 @@ function seedState(){
   S.despostes = JSON.parse(JSON.stringify(SEED.despostes));
   S.ventas = unpack(SEED.vk, SEED.ventas); S.ajustes = unpack(SEED.ak, SEED.ajustes); S.recepciones = [];
 }
-async function save(){ await DB.set('state', { despostes:S.despostes, ventas:S.ventas, ajustes:S.ajustes, recepciones:S.recepciones, ov:S.ov, ovMot:S.ovMot, est:S.est, ver:3 }); }
+async function save(){ await DB.set('state', { despostes:S.despostes, pendDesp:S.pendDesp, ventas:S.ventas, ajustes:S.ajustes, recepciones:S.recepciones, ov:S.ov, ovMot:S.ovMot, est:S.est, ver:3 }); }
 async function load(){
   await DB.open(); const st = await DB.get('state');
-  if (st && (st.despostes?.length || st.ventas?.length || st.ajustes?.length || st.recepciones?.length)) {
-    Object.assign(S, { recepciones:st.recepciones||[], despostes:st.despostes||[], ventas:(st.ventas||[]).filter(r => Core.esDepto(r.dp)), ajustes:(st.ajustes||[]).filter(r => Core.esDepto(r.dp)), ov:st.ov||{}, ovMot:st.ovMot||{}, est:st.est||{} });
+  if (st && (st.despostes?.length || st.pendDesp?.length || st.ventas?.length || st.ajustes?.length || st.recepciones?.length)) {
+    Object.assign(S, { recepciones:st.recepciones||[], despostes:st.despostes||[], pendDesp:st.pendDesp||[], ventas:(st.ventas||[]).filter(r => Core.esDepto(r.dp)), ajustes:(st.ajustes||[]).filter(r => Core.esDepto(r.dp)), ov:st.ov||{}, ovMot:st.ovMot||{}, est:st.est||{} });
     if (!st.ver && !S.ajustes.length) { S.ajustes = unpack(SEED.ak, SEED.ajustes); await save(); }   // datos guardados por la versión 1, que no tenía ajustes
     S.despostes.forEach(d => Core.validarDesposte(d));
   } else seedState();
@@ -707,7 +734,9 @@ async function load(){
 function saveUI(){ try { localStorage.setItem('tablero-res-ui', JSON.stringify({ tab:S.tab, base:S.base })); } catch(e){} }
 
 /* ---------- Derivados ---------- */
-const famDesp = h => S.ov['D:'+norm(h.art)] || Core.familiaPorRegla(h.art);
+// Familia de un corte del acta: corrección por nombre del acta → corrección por código (tabla de artículos) → regla por nombre
+const famPorCodigo = h => { const c = h.cod && S.ov[h.cod]; return c && c !== 'PADRE' && c !== 'EXCLUIR' ? c : null; };
+const famDesp = h => S.ov['D:'+norm(h.art)] || famPorCodigo(h) || Core.familiaPorRegla(h.art);
 const mesDe = f => (f||'').slice(0,7);
 const inM = (f, mes) => mes === '*' || mesDe(f) === mes;
 const inT = (t, tienda) => tienda === '*' || t === tienda;
@@ -808,6 +837,7 @@ function vPanel(){
   if (M.tRef && S.despostes.length) avisos.push(`<b>Sin actas en este filtro:</b> la merma técnica usa la referencia de todas las actas cargadas (${fPct(REF().merma)}).`);
   const tAj = new Set(S.ajustes.filter(r=>inT(r.t,S.tienda)&&inM(r.hasta,S.mes)).map(r=>r.t));
   if (aj.K && [...tAj].some(t => !M.tV.has(t))) avisos.push(`<b>Merma operativa parcial:</b> el % se mide solo en ${M.tV.size} de ${tAj.size} tiendas, las que tienen VentasxDpto cargado; los kg de merma Kardex sí incluyen todas.`);
+  if (S.pendDesp.length) avisos.push(`<b>${S.pendDesp.length} producción(es) sin fecha:</b> el Excel no trae la fecha de producción y esas actas aún no cuentan. Indícala en Cargar archivos → Producciones por fechar.`);
   if (!Cloud.cfg) avisos.push(`<b>Datos solo en este navegador:</b> conecta Supabase en Cargar archivos para que no se pierdan.`);
   if (Cloud.pend.length) avisos.push(`<b>${Cloud.pend.length} carga(s) sin subir a Supabase:</b> ${esc(Cloud.error)} Se reintentan al recargar desde Cargar archivos.`);
   if (av.sinMapeo.length) avisos.push(`<b>${av.sinMapeo.length} artículo(s) sin familia:</b> ${esc(av.sinMapeo.slice(0,4).join('; '))}${av.sinMapeo.length>4?'…':''}. Asígnalos en Catálogo y fórmulas.`);
@@ -851,7 +881,7 @@ function vCanal(){
    <span class="chip">${ref?'Referencia · todas las actas':esc(titulo(S.canal))+' · '+fMes(S.mes)} · Canal <b>${fKg(D.kgP)}</b> · <b>${fUSD(costoKgCanal||0,2)}</b>/kg · <b>${D.n}</b> acta${D.n===1?'':'s'}</span></div>
    <div class="pills" role="group" aria-label="Tienda"><button class="pp" data-c="REF" aria-pressed="${ref}">Referencia<sup>${S.despostes.length}</sup></button>${TIENDAS.map(t => { const n = S.despostes.filter(d=>d.tienda===t).length; return `<button class="pp" data-c="${t}" aria-pressed="${S.canal===t}" ${n?'':'disabled'}>${esc(titulo(t))}${n?`<sup>${n}</sup>`:''}</button>`; }).join('')}</div>
    <div class="row"><span class="muted" style="font-size:.82rem;font-weight:600">Precio para la utilidad</span><div class="glass seg" role="group"><button data-b="lista" aria-pressed="${S.base==='lista'}">PMVP del acta</button><button data-b="real" aria-pressed="${S.base==='real'}">Precio realizado en caja</button></div></div></section>`;
-  if (!D.n) { $('#view').innerHTML = h + `<div class="glass empty"><h2>No hay actas de ${esc(titulo(S.canal))} en ${fMes(S.mes)}</h2><p>Cambia el período o carga el PDF en Cargar archivos.</p></div>`; bindCanal(); return; }
+  if (!D.n) { $('#view').innerHTML = h + `<div class="glass empty"><h2>No hay actas de ${esc(titulo(S.canal))} en ${fMes(S.mes)}</h2><p>Cambia el período o carga el Excel Producciones Seleccionadas en Cargar archivos.</p></div>`; bindCanal(); return; }
   const dRend = ref ? null : D.rend - R.rend;
   h += `<div class="kpis">
     ${kpi('Utilidad bruta', fUSD(D.util,2), `Margen <span class="num">${fPct(D.mg)}</span> sobre venta`, 'hl')}
@@ -877,7 +907,7 @@ function vCanal(){
   ${fl.map(F => { const r = R.fams[F.fam] ? R.fams[F.fam].kg/R.kgP : null; const p = F.kg/D.kgP; const nv = F.clase==='MERMA'||F.clase==='GRASA';
     return `<tr><td><i class="dot" style="background:var(${CLASE_COLOR[F.clase]||'--sm'})"></i>${esc(famNombre(F.fam))}</td><td class="n">${nf2.format(F.kg)}</td><td class="n">${fPct(p,2)}</td><td class="n">${fPct(r,2)}</td><td>${ref?'<span class="pill n">ref.</span>':pillDesv(p-(r??p), nv, 0.005)}</td><td class="n">${nv?'—':nf2.format(F.costo/F.kg)}</td><td class="n">${nv?'—':nf2.format(F.venta/F.kg)}</td><td class="n">${nv?'—':nf2.format(F.venta)}</td><td class="n">${nv?'—':nf2.format(F.venta-F.costo)}</td><td class="n">${nv||!F.venta?'—':fPct(1-F.costo/F.venta)}</td></tr>`; }).join('')}
   </tbody><tfoot><tr><td>Total</td><td class="n">${nf2.format(D.kgP)}</td><td class="n">100,00%</td><td></td><td></td><td class="n">${nf2.format(D.cKgU||0)}</td><td class="n">${nf2.format(D.kgV?D.venta/D.kgV:0)}</td><td class="n">${nf2.format(D.venta)}</td><td class="n">${nf2.format(D.util)}</td><td class="n">${fPct(D.mg)}</td></tr></tfoot></table></div>
-  <div class="glass note"><span><b>Referencia</b> = promedio ponderado por kg de canal de todas las actas cargadas, de todas las tiendas y fechas; se recalcula con cada PDF nuevo. El costo de cada corte se asigna por valor relativo de venta, igual que el ERP.${S.base==='real'?' Con precio realizado, las familias sin venta en el mes usan el PMVP del acta.':''}</span>
+  <div class="glass note"><span><b>Referencia</b> = promedio ponderado por kg de canal de todas las actas cargadas, de todas las tiendas y fechas; se recalcula con cada producción nueva. El costo de cada corte se asigna por valor relativo de venta, igual que el ERP.${S.base==='real'?' Con precio realizado, las familias sin venta en el mes usan el PMVP del acta.':''}</span>
   <span><b>Merma operativa</b> = merma Kardex neta de la canal ÷ (kg vendidos de canal + esa merma); en Referencia usa todas las tiendas con VentasxDpto cargado.</span></div></section>`;
   $('#view').innerHTML = h; bindCanal();
   const cls = Object.keys(D.cls).sort((a,b)=>(CLASES[a]?.orden||9)-(CLASES[b]?.orden||9));
@@ -897,7 +927,7 @@ function redraw(fn){ Object.keys(charts).forEach(k => { charts[k].destroy(); del
 /* ---------- Últimos despostes ---------- */
 function vDespostes(){
   const list = S.despostes.filter(d => inT(d.tienda,S.tienda) && inM(d.fecha,S.mes)).sort((a,b) => (b.fecha+b.id).localeCompare(a.fecha+a.id));
-  if (!list.length) { $('#view').innerHTML = `<div class="glass empty"><h2>No hay actas de desposte para este filtro</h2><p>Carga el PDF "Reporte de Producción" en Cargar archivos.</p></div>`; return; }
+  if (!list.length) { $('#view').innerHTML = `<div class="glass empty"><h2>No hay actas de desposte para este filtro</h2><p>Carga el Excel "Producciones Seleccionadas" en Cargar archivos.</p></div>`; return; }
   if (!S.sel || !list.find(d=>d.id===S.sel)) S.sel = list[0].id;
   let h = `<section class="sec"><div class="sec-h"><h2>Últimas actas cargadas</h2><p>${list.length} acta${list.length>1?'s':''} · por fecha de producción</p></div>${legendClases(['ESPECIAL','PRIMERA','SEGUNDA','TERCERA','MERMA'])}<div class="dlist">`;
   list.slice(0, 30).forEach(d => {
@@ -923,7 +953,7 @@ function vDespostes(){
   </div>
   <div class="glass tw"><table><thead><tr><th>Corte</th><th>Familia</th><th class="n">Kg</th><th class="n">% rend.</th><th class="n">Promedio</th><th>Desv.</th><th class="n">Costo VRV $/kg</th><th class="n">PMVP</th><th class="n">Precio realizado</th><th class="n">Margen real</th></tr></thead><tbody>
   ${k.cortes.map(c => { const e = st.fams[c.fam]; const mr = c.precioReal && c.vendible ? 1 - c.costoVRV/c.precioReal : null; const nv = !c.vendible; const show = e && (e.src==='manual' || st.n>1);
-    return `<tr><td><i class="dot" style="background:var(${CLASE_COLOR[c.clase]||'--sm'})"></i>${esc(c.art)}</td><td>${esc(famNombre(c.fam))}</td><td class="n">${nf2.format(c.kg)}</td><td class="n">${fPct(c.rend,2)}</td><td class="n">${show?fPct(e.pct,2)+(e.src==='manual'?'':'<span class="muted">*</span>'):'—'}</td><td>${show?pillDesv(c.rend - e.pct, nv, 0.005):'<span class="pill n">sin ref.</span>'}</td><td class="n">${nv?'—':nf2.format(c.costoVRV)}</td><td class="n">${nv?'—':nf2.format(c.precio)}</td><td class="n">${c.precioReal&&!nv?nf2.format(c.precioReal):'—'}</td><td class="n">${mr==null?'—':fPct(mr)}</td></tr>`; }).join('')}
+    return `<tr><td><i class="dot" style="background:var(${CLASE_COLOR[c.clase]||'--sm'})"></i>${c.cod?`<span class="num muted">${esc(c.cod)}</span> `:''}${esc(c.art)}</td><td>${esc(famNombre(c.fam))}</td><td class="n">${nf2.format(c.kg)}</td><td class="n">${fPct(c.rend,2)}</td><td class="n">${show?fPct(e.pct,2)+(e.src==='manual'?'':'<span class="muted">*</span>'):'—'}</td><td>${show?pillDesv(c.rend - e.pct, nv, 0.005):'<span class="pill n">sin ref.</span>'}</td><td class="n">${nv?'—':nf2.format(c.costoVRV)}</td><td class="n">${nv?'—':nf2.format(c.precio)}</td><td class="n">${c.precioReal&&!nv?nf2.format(c.precioReal):'—'}</td><td class="n">${mr==null?'—':fPct(mr)}</td></tr>`; }).join('')}
   </tbody><tfoot><tr><td colspan="2">Total</td><td class="n">${nf2.format(k.kgVend + k.kgMerma)}</td><td class="n">${fPct((k.kgVend+k.kgMerma)/k.kgPadre,2)}</td><td colspan="6"></td></tr></tfoot></table></div>
   <div class="glass note"><span><b>Controles del acta:</b> cuadre de kilos ${Math.abs(k.kgDif)<0.05?'<span class="pill g">cuadra</span>':`<span class="pill c">diferencia ${nf2.format(k.kgDif)} kg</span>`} · costo asignado ERP <span class="num">${fUSD(k.costoERP,2)}</span> vs costo del padre <span class="num">${fUSD(k.costoPadre,2)}</span> · margen uniforme por valor relativo de venta <span class="num">${fPct(k.margenLista)}</span>.</span>
   <span>${st.n>1?`* Promedio ponderado de las ${st.n} actas cargadas del mismo tipo de novillo; un estándar manual en Catálogo y fórmulas lo reemplaza.`:'Es la primera acta de este tipo de novillo: la comparación aparece desde la segunda acta o con un estándar manual.'}${k.famsSinVenta.length?` Sin venta en el mes para ${esc([...new Set(k.famsSinVenta)].map(famNombre).join(', '))}: se usa el PMVP del acta.`:''}</span>
@@ -1350,12 +1380,13 @@ function vCarga(){
     <div class="row"><button class="btn pri" id="sbOk">${Cloud.cfg?'Guardar y probar de nuevo':'Conectar y probar'}</button>${Cloud.cfg?`<button class="btn" id="sbSync">Reintentar y recargar desde Supabase</button><button class="btn" id="sbUp">Subir lo que hay en este navegador</button><button class="btn" id="sbOff">Desconectar este navegador</button>`:''}</div>
     <p class="muted" style="margin:0;font-size:.8rem">Antes de conectar, corre una vez el archivo <b>supabase_tablero_res.sql</b> en el SQL Editor de tu proyecto (y <b>supabase_recepciones.sql</b> para la recepción de reses). La URL y la clave publicable están en el panel del proyecto, en la sección de API. La clave se guarda solo en este navegador. Con Supabase conectado, nada se borra: quitar un acta la marca como anulada y los ajustes reemplazados quedan como historial. La conexión funciona en la versión publicada en Netlify; la vista previa del chat no permite conexiones externas.</p>
    </div></section>
-  <section class="sec"><div class="glass drop" id="drop"><h3>Arrastra aquí los archivos del mes</h3><p class="muted" style="margin:0">Actas de desposte en PDF (Reporte de Producción), ventas y compras (VentasxDpto), ajustes (Ajustes de Kardex) y recepción de reses (hoja Liquidaciones) en Excel. Puedes soltar varios a la vez; el tipo se reconoce solo.</p>
-    <div class="row"><label class="btn pri" for="file">Elegir archivos</label><input id="file" type="file" multiple accept=".pdf,.xlsx,.xls,.csv" hidden></div>
-    <p class="muted" style="margin:0;font-size:.8rem">Nada se duplica: un acta repetida (tienda, documento y fecha) se reemplaza; las ventas se actualizan por tienda + código + día; los ajustes de una tienda se reemplazan cuando el nuevo rango se solapa con el anterior; la recepción de una tienda se reemplaza entre la primera y la última fecha del archivo nuevo.</p></div>
+  <section class="sec"><div class="glass drop" id="drop"><h3>Arrastra aquí los archivos del mes</h3><p class="muted" style="margin:0">Todo en Excel: despostes (Producciones Seleccionadas del ERP, hojas Detalles y Resumen; Tipo MU = a utilizar, MP = a producir), ventas y compras (VentasxDpto), ajustes (Ajustes de Kardex) y recepción de reses (hoja Liquidaciones). Puedes soltar varios a la vez; el tipo se reconoce solo.</p>
+    <div class="row"><label class="btn pri" for="file">Elegir archivos</label><input id="file" type="file" multiple accept=".xlsx,.xls,.csv" hidden></div>
+    <p class="muted" style="margin:0;font-size:.8rem">Nada se duplica: una producción repetida (tienda y número de documento) se reemplaza y conserva su fecha; una producción en estado Anulado en el Resumen se quita del tablero; las ventas se actualizan por tienda + código + día; los ajustes de una tienda se reemplazan cuando el nuevo rango se solapa con el anterior; la recepción de una tienda se reemplaza entre la primera y la última fecha del archivo nuevo.</p></div>
     ${S.log.length?`<div class="glass pad log">${S.log.map(l=>`<div><span class="pill ${l.ok?'g':'c'}">${l.ok?'Cargado':'Error'}</span><span>${l.msg}</span></div>`).join('')}</div>`:''}</section>
-  <section class="sec"><div class="sec-h"><h2>Actas de desposte</h2><p>${S.despostes.length} cargada(s)</p></div><div class="glass tw"><table><thead><tr><th>Fecha</th><th>Tienda</th><th>Doc.</th><th class="n">Kg canal</th><th>Archivo</th><th></th></tr></thead><tbody>
-  ${S.despostes.slice().sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(d=>`<tr><td class="num">${fFecha(d.fecha)}</td><td>${esc(titulo(d.tienda))}</td><td class="num">${esc(d.padres.map(p=>p.doc).join(', '))}</td><td class="n">${nf1.format(sum(d.padres,p=>p.kg))}</td><td class="muted" style="font-size:.8rem">${esc(d.fuente||'')}</td><td>${S.confirm===d.id?`<button class="btn dng" data-delok="${esc(d.id)}">Confirmar</button>`:`<button class="btn" data-del="${esc(d.id)}">Quitar</button>`}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">Sin actas</td></tr>'}
+  ${S.pendDesp.length ? vPorFechar() : ''}
+  <section class="sec"><div class="sec-h"><h2>Actas de desposte</h2><p>${S.despostes.length} cargada(s) · la fecha se puede corregir aquí</p></div><div class="glass tw"><table><thead><tr><th>Fecha de producción</th><th>Tienda</th><th>Doc.</th><th class="n">Kg canal</th><th>Archivo</th><th></th></tr></thead><tbody>
+  ${S.despostes.slice().sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(d=>`<tr><td><input type="date" class="mini fecha" data-fid="${esc(d.id)}" value="${esc(d.fecha)}" aria-label="Fecha de producción del documento ${esc(Core.docsKey(d))}"></td><td>${esc(titulo(d.tienda))}</td><td class="num">${esc(d.padres.map(p=>p.doc).join(', '))}</td><td class="n">${nf1.format(sum(d.padres,p=>p.kg))}</td><td class="muted" style="font-size:.8rem">${esc(d.fuente||'')}</td><td>${S.confirm===d.id?`<button class="btn dng" data-delok="${esc(d.id)}">Confirmar</button>`:`<button class="btn" data-del="${esc(d.id)}">Quitar</button>`}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">Sin actas</td></tr>'}
   </tbody></table></div></section>
   <div class="grid2"><section class="sec"><div class="sec-h"><h2>Ventas y compras</h2><p>${nf0.format(S.ventas.length)} registros diarios</p></div><div class="glass tw">${covT(cv,'Registros')}</div></section>
   <section class="sec"><div class="sec-h"><h2>Ajustes de Kardex</h2><p>${nf0.format(S.ajustes.length)} movimientos</p></div><div class="glass tw">${covT(ca,'Movimientos')}</div></section></div>
@@ -1372,6 +1403,8 @@ function vCarga(){
   drop.addEventListener('drop', ev => ingest([...ev.dataTransfer.files]));
   $('#file').onchange = ev => ingest([...ev.target.files]);
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { S.confirm = b.dataset.del; vCarga(); });
+  document.querySelectorAll('input[data-fid]').forEach(i => i.onchange = () => cambiarFecha(i.dataset.fid, i.value));
+  bindPorFechar();
   document.querySelectorAll('[data-delok]').forEach(b => b.onclick = async () => { const id = b.dataset.delok; S.despostes = S.despostes.filter(d=>d.id!==id); S.confirm=null; dirty(); await save(); await nube({ k:'anular', id }); fillFilters(); render(); });
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
   on('sbOk', conectarNube);
@@ -1380,8 +1413,8 @@ function vCarga(){
   on('sbOff', () => { try { localStorage.removeItem('tablero-res-sb'); } catch(e){} Cloud.cfg = null; Cloud.estado = 'local'; Cloud.error = ''; fillFilters(); render(); });
   on('reset', () => { S.confirm='__reset'; vCarga(); }); on('wipe', () => { S.confirm='__wipe'; vCarga(); });
   on('cancel', () => { S.confirm=null; vCarga(); }); on('cancel2', () => { S.confirm=null; vCarga(); });
-  on('resetOk', async () => { seedState(); S.ov={}; S.ovMot={}; S.est={}; S.confirm=null; S.log=[{ok:true,msg:'Datos iniciales restaurados.'}]; dirty(); await save(); fillFilters(); render(); });
-  on('wipeOk', async () => { S.despostes=[]; S.ventas=[]; S.ajustes=[]; S.recepciones=[]; S.confirm=null; S.log=[{ok:true,msg:'Se borraron actas, ventas, ajustes y recepción.'}]; dirty(); await save(); fillFilters(); render(); });
+  on('resetOk', async () => { seedState(); S.pendDesp=[]; S.ov={}; S.ovMot={}; S.est={}; S.confirm=null; S.log=[{ok:true,msg:'Datos iniciales restaurados.'}]; dirty(); await save(); fillFilters(); render(); });
+  on('wipeOk', async () => { S.despostes=[]; S.pendDesp=[]; S.ventas=[]; S.ajustes=[]; S.recepciones=[]; S.confirm=null; S.log=[{ok:true,msg:'Se borraron actas, ventas, ajustes y recepción.'}]; dirty(); await save(); fillFilters(); render(); });
 }
 async function conectarNube(){
   const url = limpiaUrl($('#sbUrl').value), key = $('#sbKey').value.trim(); Cloud.draft = { url, key };
@@ -1397,13 +1430,57 @@ async function conectarNube(){
   } catch(e) { Cloud.cfg = prev; Cloud.estado = prev ? 'error' : 'local'; Cloud.error = e.message; }
   fillFilters(); render();
 }
-let pdfReady = null;
-function loadScript(src){ return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar el lector de PDF. Revisa la conexión e intenta de nuevo.')); document.head.appendChild(s); }); }
-function ensurePdf(){ return pdfReady ||= (async () => { const base = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/'; await loadScript(base+'pdf.min.js'); await loadScript(base+'pdf.worker.min.js'); window.pdfjsLib.GlobalWorkerOptions.workerSrc = base+'pdf.worker.min.js'; })().catch(e => { pdfReady = null; throw e; }); }
-async function leerPDF(file){
-  await ensurePdf(); const doc = await window.pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise; const items = [];
-  for (let p = 1; p <= doc.numPages; p++) { const tc = await (await doc.getPage(p)).getTextContent(); tc.items.forEach(i => items.push({ p, x:i.transform[4], y:i.transform[5], w:i.width, s:i.str })); }
-  return Core.parseDesposte(items, file.name);
+/* ---------- Despostes desde el Excel Producciones Seleccionadas ---------- */
+const kpiCarga = d => Core.kpiDesposte({ ...d, hijos: d.hijos.map(h => ({ ...h, fam: famDesp(h) })) }, {});
+// Guarda actas ya fechadas: reemplaza la misma producción (tienda + documento) aunque haya venido antes en PDF o con otra fecha
+async function guardarActas(list, archivo){
+  if (!list.length) return { nuevas:0, reemp:0 };
+  const anular = []; let nuevas = 0, reemp = 0;
+  list.forEach(d => { Core.validarDesposte(d);
+    const i = S.despostes.findIndex(x => Core.mismoActa(x, d));
+    if (i >= 0) { if (S.despostes[i].id !== d.id) anular.push(S.despostes[i].id); S.despostes[i] = d; reemp++; } else { S.despostes.push(d); nuevas++; } });
+  const r = await nube({ k:'desp', rows:list });
+  for (const id of anular) await nube({ k:'anular', id });
+  nube({ k:'log', row:{ archivo, tipo:'DESPOSTE', detalle:list.map(d=>d.id).join(', '), filas:list.length } });
+  return { nuevas, reemp, nube:r };
+}
+const resumenActas = list => { const kgP = sum(list, d => sum(d.padres, p => p.kg)), kgV = sum(list, d => kpiCarga(d).kgVend);
+  return `<span class="num">${fKg(kgP,0)}</span> de canal · rend. vendible <span class="num">${fPct(kgP ? kgV/kgP : null)}</span>`; };
+const avisosActas = list => { const a = list.filter(d => d.avisos.some(x => !/^Sin fecha/.test(x)));
+  return a.length ? ` · <b>avisos:</b> ${a.slice(0,4).map(d => `doc. ${esc(Core.docsKey(d))}: ${esc(d.avisos.filter(x => !/^Sin fecha/.test(x)).join('; '))}`).join(' · ')}${a.length>4?` · y ${a.length-4} más`:''}` : ''; };
+async function cambiarFecha(id, f){
+  const d = S.despostes.find(x => x.id === id); if (!d || !f || f === d.fecha) return;
+  const viejo = d.id; d.fecha = f; Core.validarDesposte(d);
+  dirty(); await save();
+  if (d.id !== viejo) { await nube({ k:'desp', rows:[d] }); await nube({ k:'anular', id:viejo }); }
+  S.log.unshift({ ok:true, msg:`Fecha del doc. ${esc(Core.docsKey(d))} (${esc(titulo(d.tienda))}) cambiada a ${fFecha(f)}` });
+  fillFilters(); render();
+}
+/* Producciones sin fecha: esperan aquí (solo en este navegador) hasta que se les ponga fecha */
+function vPorFechar(){
+  const P = S.pendDesp, conF = P.filter(d => d.fecha).length;
+  return `<section class="sec"><div class="sec-h"><h2>Producciones por fechar</h2><p>El Excel no trae la fecha de producción: indícala para que cada acta entre al mes correcto</p></div>
+   <div class="glass pad" style="display:flex;flex-direction:column;gap:12px">
+    <div class="row" style="align-items:flex-end;gap:10px"><label class="flab" for="pfAll" style="flex:0 1 auto">Misma fecha para todas<input type="date" class="mini fecha" id="pfAll"></label><button class="btn" id="pfApply">Aplicar a todas</button></div>
+    <div class="tw"><table><thead><tr><th>Doc.</th><th>Tienda</th><th>Producción</th><th class="n">Kg canal</th><th class="n">Rend. vend.</th><th class="n">Merma</th><th>Fecha de producción</th><th></th></tr></thead><tbody>
+    ${P.map((d, i) => { const k = kpiCarga(d), av = d.avisos.filter(x => !/^Sin fecha/.test(x)); return `<tr><td class="num">${esc(Core.docsKey(d))}</td><td>${esc(titulo(d.tienda))}</td><td style="white-space:normal;font-size:.84rem">${esc(d.nombre)}</td><td class="n">${nf1.format(k.kgPadre)}</td><td class="n">${fPct(k.rendVend)}</td><td class="n">${fPct(k.pctMerma)}</td>
+      <td><input type="date" class="mini fecha${d.fecha?'':' vacia'}" data-pf="${i}" value="${esc(d.fecha)}" aria-label="Fecha de producción del documento ${esc(Core.docsKey(d))}"></td><td>${av.length?`<span class="pill c" title="${esc(av.join(' · '))}">${av.length} aviso(s)</span>`:''}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <div class="row"><button class="btn pri" id="pfSave" ${conF?'':'disabled'}>Guardar ${conF} acta(s) con fecha</button><button class="btn dng" id="pfDrop">Descartar las ${P.length} sin guardar</button></div>
+    <p class="muted" style="margin:0;font-size:.8rem">Mientras no tengan fecha, no cuentan en ningún indicador y viven solo en este navegador. Si el ERP puede agregar la columna Fecha al reporte, el tablero la lee sola y este paso desaparece.</p>
+   </div></section>`;
+}
+function bindPorFechar(){
+  const el = id => document.getElementById(id);
+  document.querySelectorAll('input[data-pf]').forEach(i => i.onchange = async () => { const d = S.pendDesp[+i.dataset.pf]; if (!d) return; d.fecha = i.value; await save(); vCarga(); });
+  if (el('pfApply')) el('pfApply').onclick = async () => { const f = el('pfAll').value; if (!f) return; S.pendDesp.forEach(d => d.fecha = f); await save(); vCarga(); };
+  if (el('pfSave')) el('pfSave').onclick = async () => {
+    const ok = S.pendDesp.filter(d => d.fecha); if (!ok.length) return;
+    S.pendDesp = S.pendDesp.filter(d => !d.fecha);
+    const g = await guardarActas(ok, ok[0].fuente || 'Producciones Seleccionadas');
+    S.log.unshift({ ok:true, msg:`${ok.length} acta(s) fechadas y guardadas · ${g.nuevas} nueva(s), ${g.reemp} reemplazada(s) · ${resumenActas(ok)}${avisosActas(ok)}` }); nubeLog(g.nube, 1);
+    dirty(); await save(); fillFilters(); render(); };
+  if (el('pfDrop')) el('pfDrop').onclick = async () => { if (S.confirm !== '__pf') { S.confirm = '__pf'; el('pfDrop').textContent = 'Confirmar: descartar'; return; } S.confirm = null; const n = S.pendDesp.length; S.pendDesp = []; S.log.unshift({ ok:true, msg:`Se descartaron ${n} producción(es) sin fecha.` }); await save(); render(); };
 }
 function dirty(){ precioCache.clear(); REFc = null; }
 function nubeLog(r, n){ if (r == null) return; const suf = r ? ' · <b>guardado en Supabase</b>' : ' · <b>sin subir a Supabase</b>: queda en cola y se reintenta'; for (let i = 0; i < n && S.log[i]; i++) S.log[i].msg += suf; }
@@ -1413,14 +1490,28 @@ async function ingest(files){
   for (const f of files) {
     try {
       if (/\.pdf$/i.test(f.name)) {
-        const ds = await leerPDF(f); if (!ds.length) throw new Error('no encontré un Reporte de Producción en el PDF');
-        ds.forEach(d => { const i = S.despostes.findIndex(x=>x.id===d.id); if (i>=0) S.despostes[i] = d; else S.despostes.push(d);
-          const k = Core.kpiDesposte(d, {}); S.log.unshift({ ok:true, msg:`<b>${esc(f.name)}</b> · acta ${esc(titulo(d.tienda))} ${fFecha(d.fecha)} · <span class="num">${fKg(k.kgPadre)}</span> · rend. <span class="num">${fPct(k.rendVend)}</span> · ${i>=0?'reemplazada':'nueva'}${d.avisos.length?` · <b>avisos:</b> ${esc(d.avisos.join('; '))}`:''}` }); });
-        nubeLog(await nube({ k:'desp', rows:ds }), ds.length); nube({ k:'log', row:{ archivo:f.name, tipo:'DESPOSTE', detalle:ds.map(d=>d.id).join(', '), filas:ds.length } });
+        throw new Error('las actas ya no se leen en PDF: exporta "Producciones Seleccionadas" del ERP en Excel y suéltalo aquí');
       } else {
         const wb = XLSX.read(await f.arrayBuffer(), { cellDates:true }); let aoa = null, tipo = null;
-        for (const sn of wb.SheetNames) { const a = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header:1, raw:true }); const t = Core.tipoExcel(a); if (t) { aoa = a; tipo = t; break; } if (!aoa) aoa = a; }
-        if (tipo === 'AJUSTES') {
+        const hojas = wb.SheetNames.map(sn => XLSX.utils.sheet_to_json(wb.Sheets[sn], { header:1, raw:true }));
+        for (const a of hojas) { const t = Core.tipoExcel(a); if (t) { aoa = a; tipo = t; break; } if (!aoa) aoa = a; }
+        if (tipo === 'DESPOSTE') {
+          const res = hojas.find(a => a !== aoa && Core.esResumenProd(a)) || null;
+          const P = Core.parseProducciones(aoa, res, f.name);
+          if (!P.docs.length && !P.anuladas.length) throw new Error('la hoja Detalles no trae producciones con líneas MU (a utilizar) y MP (a producir)');
+          // Fecha: la del Excel, la del acta ya cargada con el mismo documento o la que ya se había escrito en "por fechar"
+          const listas = [], porFechar = [];
+          P.docs.forEach(d => { if (!d.fecha) { const ex = S.despostes.find(x => Core.mismoActa(x, d)) || S.pendDesp.find(x => Core.mismoActa(x, d) && x.fecha); if (ex) d.fecha = ex.fecha; }
+            (d.fecha ? listas : porFechar).push(d); });
+          S.pendDesp = S.pendDesp.filter(x => !P.docs.some(d => Core.mismoActa(x, d)) && !P.anuladas.some(a => a.tienda === x.tienda && Core.docsKey(x) === a.doc)).concat(porFechar);
+          // Anuladas en el ERP: salen del tablero (en Supabase quedan marcadas como anuladas)
+          const quitar = S.despostes.filter(x => P.anuladas.some(a => a.tienda === x.tienda && Core.docsKey(x) === a.doc));
+          if (quitar.length) { S.despostes = S.despostes.filter(x => !quitar.includes(x)); for (const x of quitar) await nube({ k:'anular', id:x.id }); }
+          const g = await guardarActas(listas, f.name);
+          const tt = [...new Set(P.docs.map(d => d.tienda))], nT = tt.filter(t => !TIENDAS.includes(t));
+          S.log.unshift({ ok:true, msg:`<b>${esc(f.name)}</b> · ${P.docs.length} producción(es) de desposte · ${tt.length} tienda(s) (${esc(tt.map(titulo).join(', '))}) · ${resumenActas(P.docs)}${listas.length?` · ${g.nuevas} nueva(s), ${g.reemp} reemplazada(s)`:''}${porFechar.length?` · <b>${porFechar.length} sin fecha</b>: ponla abajo, en Producciones por fechar`:''}${P.anuladas.length?` · ${P.anuladas.length} anulada(s) en el ERP${quitar.length?`, ${quitar.length} quitada(s) del tablero`:', no se cargan'}`:''}${P.otros?` · ignoró ${P.otros} línea(s) con Tipo distinto de MU/MP`:''}${nT.length?` · <b>tienda(s) no reconocida(s):</b> ${esc(nT.join(', '))}`:''}${avisosActas(P.docs)}` });
+          if (listas.length) nubeLog(g.nube, 1);
+        } else if (tipo === 'AJUSTES') {
           const todosA = Core.parseAjustes(aoa); if (!todosA.length) throw new Error('el reporte no trae movimientos');
           const FA = Core.filtrarDepto(todosA), rows = FA.ok;
           if (!rows.length) throw new Error(`no trae movimientos de ${Core.DEPTOS.join(', ')}; departamentos en el archivo: ${FA.deptos.slice(0,6).map(([d])=>d).join(', ')}${FA.deptos.length>6?'…':''}. No se cargó nada.`);
@@ -1454,7 +1545,7 @@ async function ingest(files){
           if (rn === 'tabla') S.log[0].msg += ' · <b>solo en este navegador</b>: falta correr supabase_recepciones.sql en Supabase';
           else { nubeLog(rn, 1); if (rn) Cloud.recTabla = true; }
           nube({ k:'log', row:{ archivo:f.name, tipo:'RECEPCION', detalle:`${desde} a ${hasta}`, filas:rows.length } });
-        } else throw new Error('no reconozco el Excel: espero VentasxDpto (Tienda, Codigo, Cant. Venta), Ajustes de Kardex (Motivo, Tienda, Cant.) o la recepción de reses (Tienda, Código, Artículo, Cantidad, Divisa)');
+        } else throw new Error('no reconozco el Excel: espero Producciones Seleccionadas (#Doc, Producción, Artículo, Tipo, Cantidad), VentasxDpto (Tienda, Codigo, Cant. Venta), Ajustes de Kardex (Motivo, Tienda, Cant.) o la recepción de reses (Tienda, Código, Artículo, Cantidad, Divisa)');
       }
     } catch (e) { S.log.unshift({ ok:false, msg:`<b>${esc(f.name)}</b> · ${esc(e.message)}` }); }
   }
@@ -1467,14 +1558,15 @@ function vCatalogo(){
   S.ventas.forEach(r => { if (!arts.has(r.c)) arts.set(r.c, { c:r.c, a:r.a, sub:'' }); });
   S.ajustes.forEach(r => { const x = arts.get(r.c); if (!x) arts.set(r.c, { c:r.c, a:r.a, sub:r.sub }); else if (!x.sub) x.sub = r.sub; });
   const lista = [...arts.values()].sort((x,y)=>x.c.localeCompare(y.c));
-  const dnames = [...new Set(S.despostes.flatMap(d=>d.hijos.map(h=>norm(h.art))))].sort();
+  const dmap = new Map(); S.despostes.forEach(d => d.hijos.forEach(h => { const n = norm(h.art); if (!dmap.has(n) || (!dmap.get(n) && h.cod)) dmap.set(n, h.cod || ''); }));
+  const dnames = [...dmap.keys()].sort();
   const opts = (sel, padre) => `<option value="">Regla automática</option>${padre?`<option value="PADRE"${sel==='PADRE'?' selected':''}>Padre (materia prima)</option>`:''}${FAMILIAS.map(f=>`<option value="${f.id}"${sel===f.id?' selected':''}>${esc(f.nombre)}</option>`).join('')}<option value="EXCLUIR"${sel==='EXCLUIR'?' selected':''}>Excluir del análisis</option>`;
   const padres = [...new Set(S.despostes.map(padreD))];
   const motivos = [...new Set(S.ajustes.map(r=>r.mot))].sort();
   let h = `<section class="sec"><div class="sec-h"><h2>Fórmulas de negocio</h2><p>Cómo se calcula cada indicador</p></div><div class="glass pad fgrid">
-   <div><h3>% rendimiento por corte</h3><div class="formula">Rend_i = kg_i / kg_padre × 100</div><p>kg_padre = suma de "Productos a utilizar" del acta.</p></div>
+   <div><h3>% rendimiento por corte</h3><div class="formula">Rend_i = kg_i / kg_padre × 100</div><p>kg_padre = suma de las líneas MU (a utilizar) de la producción; kg_i = línea MP (a producir).</p></div>
    <div><h3>Rendimiento del acta y merma técnica</h3><div class="formula">Rend_acta = Σ kg vendibles / kg_padre
-t = kg de merma, grasa y cortes sin precio / kg_padre</div><p>Cuadre: kg_padre − Σ hijos = 0.</p></div>
+t = kg de merma, grasa y cortes sin precio / kg_padre</div><p>Cuadre: kg_padre − Σ líneas MP (merma incluida) = 0.</p></div>
    <div><h3>Merma operativa (Kardex)</h3><div class="formula">K = −Σ kg netos de motivos de merma (familias de canal)
 o = K / (kg vendidos de canal + K)</div><p>Parte del producto ya despostado que se pierde antes de llegar a caja.</p></div>
    <div><h3>Merma total y rendimiento neto</h3><div class="formula">Rend_neto   = (1 − t) × (1 − o)
@@ -1502,10 +1594,10 @@ Grupo: |Rend_impl − Rend_acta| ≤ 5 pts → consistente</div><p>El desposte q
   h += `<div class="grid2"><section class="sec"><div class="sec-h"><h2>Artículos de venta, compra y ajustes</h2><p>${lista.length} códigos · la regla asigna por nombre y subgrupo</p></div><div class="glass tw"><table><thead><tr><th>Código</th><th>Artículo</th><th>Asignación</th><th>Origen</th></tr></thead><tbody>
    ${lista.map(x => { const k = Core.clasificarArticulo(x, S.ov); const lbl = k.rol==='PADRE'?'Padre':k.rol==='EXCLUIDO'?'Excluido':famNombre(k.fam); return `<tr><td class="num">${esc(x.c)}</td><td>${esc(x.a)}</td><td><select class="mini" id="ov-${esc(x.c)}" data-ov="${esc(x.c)}">${opts(S.ov[x.c]||'', true)}</select></td><td>${k.origen==='manual'?'<span class="pill n">manual</span>':k.rol==='SIN_MAPEO'?'<span class="pill c">pendiente</span>':`<span class="muted" style="font-size:.8rem">${esc(lbl)}</span>`}</td></tr>`; }).join('')}
    </tbody></table></div></section>
-   <section class="sec"><div class="sec-h"><h2>Cortes del acta de desposte</h2><p>El PDF no trae código: se asigna por nombre</p></div><div class="glass tw"><table><thead><tr><th>Producto terminado</th><th>Asignación</th><th>Por regla</th></tr></thead><tbody>
-   ${dnames.map(n => `<tr><td>${esc(n)}</td><td><select class="mini" id="ovd-${esc(n.replace(/\W/g,'_'))}" data-ovd="${esc(n)}">${opts(S.ov['D:'+n]||'', false)}</select></td><td class="muted" style="font-size:.8rem">${esc(famNombre(Core.familiaPorRegla(n)))}</td></tr>`).join('')}
+   <section class="sec"><div class="sec-h"><h2>Cortes del acta de desposte</h2><p>Líneas MP (a producir) · se asignan por nombre del acta, por código o por regla</p></div><div class="glass tw"><table><thead><tr><th>Código</th><th>Producto a producir</th><th>Asignación</th><th>Sin corrección del acta</th></tr></thead><tbody>
+   ${dnames.map(n => { const cod = dmap.get(n), pc = famPorCodigo({ cod }); return `<tr><td class="num">${esc(cod||'—')}</td><td>${esc(n)}</td><td><select class="mini" id="ovd-${esc(n.replace(/\W/g,'_'))}" data-ovd="${esc(n)}">${opts(S.ov['D:'+n]||'', false)}</select></td><td class="muted" style="font-size:.8rem">${esc(famNombre(pc || Core.familiaPorRegla(n)))}${pc?' · por código':''}</td></tr>`; }).join('')}
    </tbody></table></div>
-   <div class="glass note"><span><b>Grupos:</b> siguen el SubGrupo del ERP. Especiales = lomito, solomo, punta, lomo de aguja y pollo de res. Primera = primera, bistec, pulpa negra, muchacho, ganso y mechar. Segunda = segunda, lagarto, molida y guisar. Tercera = costilla, asado de tira, osobuco y hueso. Los cortes Disprocar y las vísceras no salen del desposte de canal y quedan fuera del rendimiento.</span><span><b>Supuesto a validar:</b> pollo de res va en Especiales.</span></div></section></div>`;
+   <div class="glass note"><span><b>Grupos:</b> siguen el SubGrupo del ERP. Especiales = lomito, solomo, punta, lomo de aguja y pollo de res. Primera = primera, bistec, pulpa negra, muchacho, ganso y mechar. Segunda = segunda, lagarto, molida y guisar. Tercera = costilla, asado de tira, osobuco y hueso. Los cortes Disprocar y las vísceras no salen del desposte de canal y quedan fuera del rendimiento.</span><span><b>Orden de asignación de los cortes del acta:</b> corrección por nombre en esta tabla → corrección por código en la tabla de artículos (el código viene en el Excel Producciones Seleccionadas) → regla por nombre. Las actas viejas leídas de PDF no traen código.</span><span><b>Supuesto a validar:</b> pollo de res va en Especiales.</span></div></section></div>`;
   $('#view').innerHTML = h;
   document.querySelectorAll('[data-ov]').forEach(s => s.onchange = async () => { if (s.value) S.ov[s.dataset.ov] = s.value; else delete S.ov[s.dataset.ov]; dirty(); await save(); nube({ k:'cfg' }); vCatalogo(); });
   document.querySelectorAll('[data-ovd]').forEach(s => s.onchange = async () => { const k = 'D:'+s.dataset.ovd; if (s.value) S.ov[k] = s.value; else delete S.ov[k]; dirty(); await save(); nube({ k:'cfg' }); vCatalogo(); });
