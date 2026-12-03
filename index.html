@@ -31,7 +31,7 @@
   --fg:#12201C; --fg-2:#45554F; --fg-3:#6F7F79; --on-hl:#FFFFFF; --on-hl-2:#C9D8F0;
   --hl-a:#13294B; --hl-b:#2A5A9A; --sel-bg:#13294B;
   --good:#17704A; --good-bg:rgba(30,122,82,.13); --warn:#8A5F00; --warn-bg:rgba(201,154,26,.18); --crit:#A8231C; --crit-bg:rgba(179,38,30,.11);
-  --s1:#2F6DB5; --s2:#C99A1A; --s3:#1E9A64; --s4:#8467C9; --s5:#38B8C9; --sm:#9AA6A2; --sm2:#5F6E69;
+  --s1:#2F6DB5; --s2:#C99A1A; --s3:#1E9A64; --s4:#8467C9; --s5:#38B8C9; --s6:#C8643B; --s7:#7A5A36; --sm:#9AA6A2; --sm2:#5F6E69;
   --f-display:"Archivo","Segoe UI",system-ui,sans-serif;
   --f-body:"Source Sans 3","Segoe UI",system-ui,sans-serif;
   --f-num:Verdana,Geneva,"DejaVu Sans",sans-serif;
@@ -46,7 +46,7 @@
   --fg:#E7EEF0; --fg-2:#AEBDC4; --fg-3:#7F909A; --on-hl:#FFFFFF; --on-hl-2:#BCD0EE;
   --hl-a:#1A3A66; --hl-b:#2F64AA; --sel-bg:#2F64AA;
   --good:#5BC793; --good-bg:rgba(91,199,147,.14); --warn:#E3B54A; --warn-bg:rgba(227,181,74,.15); --crit:#F08A80; --crit-bg:rgba(240,138,128,.14);
-  --s1:#4D86D1; --s2:#B5891C; --s3:#1F9563; --s4:#8F78D8; --s5:#2A9DB0; --sm:#6E7D86; --sm2:#46535B; color-scheme:dark }}
+  --s1:#4D86D1; --s2:#B5891C; --s3:#1F9563; --s4:#8F78D8; --s5:#2A9DB0; --s6:#D9784F; --s7:#B8946A; --sm:#6E7D86; --sm2:#46535B; color-scheme:dark }}
 :root[data-theme="dark"]{
   --navy:#0E1E36; --navy-2:#2A5A9A; --green:#3DB07C; --gold:#E0B84A; --gold-2:#D9B13A; --mint:#7FD4B8;
   --bg:#09131F; --blob1:rgba(61,176,124,.20); --blob2:rgba(42,90,154,.30); --blob3:rgba(217,177,58,.12); --blob4:rgba(127,212,184,.14);
@@ -56,7 +56,7 @@
   --fg:#E7EEF0; --fg-2:#AEBDC4; --fg-3:#7F909A; --on-hl:#FFFFFF; --on-hl-2:#BCD0EE;
   --hl-a:#1A3A66; --hl-b:#2F64AA; --sel-bg:#2F64AA;
   --good:#5BC793; --good-bg:rgba(91,199,147,.14); --warn:#E3B54A; --warn-bg:rgba(227,181,74,.15); --crit:#F08A80; --crit-bg:rgba(240,138,128,.14);
-  --s1:#4D86D1; --s2:#B5891C; --s3:#1F9563; --s4:#8F78D8; --s5:#2A9DB0; --sm:#6E7D86; --sm2:#46535B; color-scheme:dark }
+  --s1:#4D86D1; --s2:#B5891C; --s3:#1F9563; --s4:#8F78D8; --s5:#2A9DB0; --s6:#D9784F; --s7:#B8946A; --sm:#6E7D86; --sm2:#46535B; color-scheme:dark }
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--f-body);min-height:100vh;position:relative}
 body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
@@ -263,6 +263,8 @@ const Core = (() => {
   const PADRES = [
     { re:/NOVILLO.*TIPO AA.*DESPOSTABLE/, id:'NOV_AA', nombre:'Novillo tipo AA despostable', canal:true },
     { re:/NOVILLO.*TIPO A DESPOSTABLE/, id:'NOV_A', nombre:'Novillo tipo A despostable', canal:true },
+    { re:/\bVACA\b.*\bA\b.*DESPOSTABLE/, id:'VACA_A', nombre:'Vaca tipo A despostable', canal:true },
+    { re:/\bTORO\b.*\bA\b.*DESPOSTABLE/, id:'TORO_A', nombre:'Toro tipo A despostable', canal:true },
     { re:/DESPOSTABLE|MEDIA CANAL|CUARTO (ANTERIOR|TRASERO|POSTERIOR|DELANTERO)/, id:'OTRO_PADRE', nombre:'Otra materia prima despostable', canal:true },
     { re:/TRASTES/, id:'TRASTES', nombre:'Trastes completos', canal:false },
   ];
@@ -420,6 +422,7 @@ const Core = (() => {
   const formatoTienda = t => HIPER.includes(t) ? 'Hiper Ahorro' : 'Garzón Supermercados';
   // Clase de recepción: calidad de canal (A, AA, C u otra despostable), trastes u otros (comprado ya cortado)
   const CLASES_REC = { A:{ nombre:'Novillo tipo A', canal:true }, AA:{ nombre:'Novillo tipo AA', canal:true }, C:{ nombre:'Novillo tipo C', canal:true },
+    VA:{ nombre:'Vaca tipo A', canal:true }, TO:{ nombre:'Toro tipo A', canal:true },
     OC:{ nombre:'Otra canal despostable', canal:true }, TR:{ nombre:'Trastes', canal:false }, OT:{ nombre:'Otros (molida, cortes)', canal:false } };
   function claseRec(nombre) {
     const n = norm(nombre);
@@ -427,7 +430,7 @@ const Core = (() => {
     if (/NOVILLO.*TIPO AA\b/.test(n)) return 'AA';
     if (/NOVILLO.*TIPO A\b/.test(n)) return 'A';
     if (/NOVILLO.*TIPO C\b/.test(n)) return 'C';
-    const p = padreDe(n); if (p && p.canal) return 'OC';
+    const p = padreDe(n); if (p && p.id === 'VACA_A') return 'VA'; if (p && p.id === 'TORO_A') return 'TO'; if (p && p.canal) return 'OC';
     return 'OT';
   }
   // Solo carne de res: padre de res (canal o trastes) o un corte que el catálogo reconoce y cuyo nombre dice que es res
@@ -748,7 +751,13 @@ function preciosReal(tienda, mes){
   precioCache.set(k, p); return p;
 }
 function kpiD(d){ const dd = { ...d, hijos: d.hijos.map(h => ({ ...h, fam: famDesp(h) })) }; return Core.kpiDesposte(dd, preciosReal(d.tienda, mesDe(d.fecha))); }
-const padreD = d => (d.padres[0]||{}).padre || 'SIN_MAPEO';
+// Tipo de padre del acta = el que aporta más kg. El ERP a veces deja una línea MU en 0 kg (p. ej. novillo 0 + vaca 3.570):
+// esa no define el acta. Se recalcula por el nombre del artículo para que las actas ya guardadas tomen los grupos nuevos.
+const padreId = p => (Core.padreDe(p.art) || {}).id || p.padre || 'SIN_MAPEO';
+const padreD = d => { const m = new Map(); (d.padres||[]).forEach(p => m.set(padreId(p), (m.get(padreId(p))||0) + (+p.kg||0)));
+  return m.size ? [...m].sort((a,b) => b[1]-a[1])[0][0] : 'SIN_MAPEO'; };
+const padrePrinc = d => (d.padres||[]).slice().sort((a,b) => (+b.kg||0) - (+a.kg||0))[0] || {};
+const padreNom = id => (Core.PADRES.find(x => x.id === id) || { nombre: id === 'SIN_MAPEO' ? 'Padre sin mapeo' : id }).nombre;
 
 // Agregado de actas: rendimiento, merma técnica y utilidad por grupo/familia a la base de precio elegida
 function aggD(list, base = S.base){
@@ -924,12 +933,25 @@ function bindCanal(){
 }
 function redraw(fn){ Object.keys(charts).forEach(k => { charts[k].destroy(); delete charts[k]; }); fn(); }
 
+/* ---------- Rendimiento por tipo de canal (novillo, vaca, toro…) ----------
+   Promedios ponderados por kg: Rend = Σ kg vendibles / Σ kg padre · $/kg útil = Σ costo padre / Σ kg vendibles. */
+function vPorPadre(list){
+  const G = new Map(); list.forEach(d => { const id = padreD(d); (G.get(id) || G.set(id, []).get(id)).push(d); });
+  const rows = [...G].map(([id, v]) => { const ks = v.map(kpiD), kp = sum(ks, k => k.kgPadre), kv = sum(ks, k => k.kgVend), co = sum(ks, k => k.costoPadre), vl = sum(ks, k => k.valorLista);
+    return { id, n:v.length, kp, rend: kp ? kv/kp : null, carne: kp ? sum(ks, k => k.kgCarne)/kp : null, merma: kp ? sum(ks, k => k.kgMerma)/kp : null, ckp: kp ? co/kp : null, cku: kv ? co/kv : null, mg: vl ? 1 - co/vl : null }; })
+    .sort((a,b) => b.kp - a.kp);
+  const tot = sum(rows, r => r.kp);
+  return `<section class="sec"><div class="sec-h"><h2>Rendimiento por tipo de canal</h2><p>${rows.length} tipo(s) · promedio ponderado por kg · mismo filtro de tienda y mes</p></div><div class="glass tw"><table><thead><tr>
+    <th>Tipo de canal</th><th class="n">Actas</th><th class="n">Kg canal</th><th class="n">% del total</th><th class="n">Rend. vendible</th><th class="n">Rend. carne</th><th class="n">Merma téc.</th><th class="n">$/kg canal</th><th class="n">$/kg útil</th><th class="n">Mg. PMVP</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td>${esc(padreNom(r.id))}</td><td class="n">${r.n}</td><td class="n">${nf1.format(r.kp)}</td><td class="n">${fPct(tot ? r.kp/tot : null)}</td><td class="n">${fPct(r.rend)}</td><td class="n">${fPct(r.carne)}</td><td class="n">${fPct(r.merma)}</td><td class="n">${fUSD(r.ckp,2)}</td><td class="n">${fUSD(r.cku,2)}</td><td class="n">${fPct(r.mg)}</td></tr>`).join('')}
+  </tbody></table></div></section>`;
+}
 /* ---------- Últimos despostes ---------- */
 function vDespostes(){
   const list = S.despostes.filter(d => inT(d.tienda,S.tienda) && inM(d.fecha,S.mes)).sort((a,b) => (b.fecha+b.id).localeCompare(a.fecha+a.id));
   if (!list.length) { $('#view').innerHTML = `<div class="glass empty"><h2>No hay actas de desposte para este filtro</h2><p>Carga el Excel "Producciones Seleccionadas" en Cargar archivos.</p></div>`; return; }
   if (!S.sel || !list.find(d=>d.id===S.sel)) S.sel = list[0].id;
-  let h = `<section class="sec"><div class="sec-h"><h2>Últimas actas cargadas</h2><p>${list.length} acta${list.length>1?'s':''} · por fecha de producción</p></div>${legendClases(['ESPECIAL','PRIMERA','SEGUNDA','TERCERA','MERMA'])}<div class="dlist">`;
+  let h = vPorPadre(list) + `<section class="sec"><div class="sec-h"><h2>Últimas actas cargadas</h2><p>${list.length} acta${list.length>1?'s':''} · por fecha de producción</p></div>${legendClases(['ESPECIAL','PRIMERA','SEGUNDA','TERCERA','MERMA'])}<div class="dlist">`;
   list.slice(0, 30).forEach(d => {
     const k = kpiD(d); const st = estandar(padreD(d)); const refRend = sum(Object.entries(st.fams).filter(([f])=>!['MERMA','GRASA'].includes(Core.famClase(f))), ([,v])=>v.pct);
     h += `<button class="glass dcard" data-id="${esc(d.id)}" aria-pressed="${d.id===S.sel}">
@@ -937,12 +959,12 @@ function vDespostes(){
       <span class="nm">${esc(d.nombre)}</span>${mixBar(k.cortes, k.kgPadre)}
       <dl><div><dt>Canal</dt><dd>${nf1.format(k.kgPadre)}</dd></div><div><dt>Rend. vend.</dt><dd>${fPct(k.rendVend)}</dd></div><div><dt>Merma téc.</dt><dd>${fPct(k.pctMerma)}</dd></div>
       <div><dt>$/kg útil</dt><dd>${nf2.format(k.costoKgUtil)}</dd></div><div><dt>Mg. PMVP</dt><dd>${fPct(k.margenLista)}</dd></div><div><dt>Mg. real</dt><dd>${fPct(k.margenReal)}</dd></div></dl>
-      <div class="row">${st.n>1 ? pillDesv(k.rendVend - refRend) + '<span class="muted" style="font-size:.76rem">vs promedio de todas las actas</span>' : '<span class="pill n">primera acta de este padre</span>'}${d.avisos?.length?`<span class="pill c">${d.avisos.length} aviso(s)</span>`:''}</div>
+      <div class="row">${st.n>1 ? pillDesv(k.rendVend - refRend) + `<span class="muted" style="font-size:.76rem">vs promedio ${esc(padreNom(padreD(d)).replace(/ despostable$/,''))}</span>` : '<span class="pill n">primera acta de este padre</span>'}${d.avisos?.length?`<span class="pill c">${d.avisos.length} aviso(s)</span>`:''}</div>
     </button>`;
   });
   h += `</div></section>`;
-  const d = list.find(x=>x.id===S.sel), k = kpiD(d), st = estandar(padreD(d)); const p0 = d.padres[0] || {};
-  h += `<section class="sec"><div class="sec-h"><h2>Escandallo · ${esc(titulo(d.tienda))} ${fFecha(d.fecha)}</h2><p>Doc. ${esc(d.padres.map(p=>p.doc).join(', '))} · ${esc(p0.art||'')} · costo <span class="num">${fUSD(p0.costo,2)}</span>/kg</p></div>
+  const d = list.find(x=>x.id===S.sel), k = kpiD(d), st = estandar(padreD(d)); const p0 = padrePrinc(d);
+  h += `<section class="sec"><div class="sec-h"><h2>Escandallo · ${esc(titulo(d.tienda))} ${fFecha(d.fecha)}</h2><p>Doc. ${esc([...new Set(d.padres.map(p=>p.doc))].join(', '))} · ${esc(p0.art||'')} · costo <span class="num">${fUSD(p0.costo,2)}</span>/kg</p></div>
   <div class="kpis">
     ${kpi('Canal despostada', fKg(k.kgPadre), `<span class="num">${fUSD(k.costoPadre,2)}</span>`, 'hl')}
     ${kpi('Vendible', fKg(k.kgVend), `Rend. <span class="num">${fPct(k.rendVend)}</span> · carne <span class="num">${fPct(k.rendCarne)}</span>`)}
@@ -956,7 +978,7 @@ function vDespostes(){
     return `<tr><td><i class="dot" style="background:var(${CLASE_COLOR[c.clase]||'--sm'})"></i>${c.cod?`<span class="num muted">${esc(c.cod)}</span> `:''}${esc(c.art)}</td><td>${esc(famNombre(c.fam))}</td><td class="n">${nf2.format(c.kg)}</td><td class="n">${fPct(c.rend,2)}</td><td class="n">${show?fPct(e.pct,2)+(e.src==='manual'?'':'<span class="muted">*</span>'):'—'}</td><td>${show?pillDesv(c.rend - e.pct, nv, 0.005):'<span class="pill n">sin ref.</span>'}</td><td class="n">${nv?'—':nf2.format(c.costoVRV)}</td><td class="n">${nv?'—':nf2.format(c.precio)}</td><td class="n">${c.precioReal&&!nv?nf2.format(c.precioReal):'—'}</td><td class="n">${mr==null?'—':fPct(mr)}</td></tr>`; }).join('')}
   </tbody><tfoot><tr><td colspan="2">Total</td><td class="n">${nf2.format(k.kgVend + k.kgMerma)}</td><td class="n">${fPct((k.kgVend+k.kgMerma)/k.kgPadre,2)}</td><td colspan="6"></td></tr></tfoot></table></div>
   <div class="glass note"><span><b>Controles del acta:</b> cuadre de kilos ${Math.abs(k.kgDif)<0.05?'<span class="pill g">cuadra</span>':`<span class="pill c">diferencia ${nf2.format(k.kgDif)} kg</span>`} · costo asignado ERP <span class="num">${fUSD(k.costoERP,2)}</span> vs costo del padre <span class="num">${fUSD(k.costoPadre,2)}</span> · margen uniforme por valor relativo de venta <span class="num">${fPct(k.margenLista)}</span>.</span>
-  <span>${st.n>1?`* Promedio ponderado de las ${st.n} actas cargadas del mismo tipo de novillo; un estándar manual en Catálogo y fórmulas lo reemplaza.`:'Es la primera acta de este tipo de novillo: la comparación aparece desde la segunda acta o con un estándar manual.'}${k.famsSinVenta.length?` Sin venta en el mes para ${esc([...new Set(k.famsSinVenta)].map(famNombre).join(', '))}: se usa el PMVP del acta.`:''}</span>
+  <span>${st.n>1?`* Promedio ponderado de las ${st.n} actas cargadas del mismo tipo de canal; un estándar manual en Catálogo y fórmulas lo reemplaza.`:'Es la primera acta de este tipo de novillo: la comparación aparece desde la segunda acta o con un estándar manual.'}${k.famsSinVenta.length?` Sin venta en el mes para ${esc([...new Set(k.famsSinVenta)].map(famNombre).join(', '))}: se usa el PMVP del acta.`:''}</span>
   ${d.avisos?.length?`<span><b>Avisos de lectura:</b> ${esc(d.avisos.join(' · '))}</span>`:''}</div></section>`;
   $('#view').innerHTML = h;
   document.querySelectorAll('.dcard').forEach(b => b.onclick = () => { S.sel = b.dataset.id; vDespostes(); });
@@ -1055,7 +1077,8 @@ const REC_STD = [0.74, 0.75];   // estándar provisional de rendimiento del acta
 const REC_TOL = 0.05;           // ± 5 puntos entre acta y rendimiento implícito
 const ZONAS = ['Mérida','Táchira','Llanos','Zulia'];
 const ZCOL = { 'Mérida':'--s1', 'Táchira':'--s3', 'Llanos':'--s2', 'Zulia':'--s5' };
-const RCOL = { A:'--s1', AA:'--s3', C:'--s2', OC:'--s4', TR:'--s5', OT:'--sm' };
+const RCOL = { A:'--s1', AA:'--s3', C:'--s2', VA:'--s6', TO:'--s7', OC:'--s4', TR:'--s5', OT:'--sm' };
+const recCorto = c => ({ A:'Tipo A', AA:'Tipo AA', C:'Tipo C', VA:'Vaca A', TO:'Toro A', OC:'Tipo otro' })[c] || c;
 const GREC = { 'Acta inflada':['c','--crit'], 'Débil real':['w','--gold-2'], 'Subregistro':['n','--s5'], 'Consistente':['g','--s1'], 'Referencia':['g','--green'], 'Venta bajo el acta':['w','--s4'], 'Sin venta':['n','--sm'], 'Sin acta':['n','--sm'] };
 const PROV_CORTO = Object.fromEntries(Object.entries({
   'JUAN DE JESUS GOMEZ GARCIA':'J. de J. Gómez', 'DISTRIBUIDORA TODO IMPORT VZLA , C.A':'Todo Import', 'DISTRIBUCION DE ALIMENTOS C.O COMPAÑIA ANONIMA':'Dist. Alimentos C.O',
@@ -1065,7 +1088,7 @@ const provC = p => PROV_CORTO[p] || (s => s.length > 26 ? s.slice(0, 25).trim() 
 const zonaDe = r => Core.ZONA_TIENDA[r.t] || titulo(r.z || 'Sin zona');
 const ppRec = v => { const k = sum(v, r => r.kg); return k ? sum(v, r => r.usd) / k : null; };
 const kgDe = (v, cls) => sum(v.filter(r => cls.includes(r.cl)), r => r.kg);
-const CANAL_REC = ['A','AA','C','OC'];
+const CANAL_REC = ['A','AA','C','VA','TO','OC'];
 const mediana = a => { const x = a.filter(v => v != null && isFinite(v)).sort((p,q) => p-q); if (!x.length) return null; const i = x.length >> 1; return x.length % 2 ? x[i] : (x[i-1] + x[i]) / 2; };
 const fP2 = v => v == null || !isFinite(v) ? '—' : fUSD(v, 2);
 const fPts = v => v == null || !isFinite(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + nf1.format(Math.abs(v * 100));
@@ -1206,7 +1229,7 @@ function vRecepcion(){
      </tbody></table></div>
      <div class="glass note"><span>Tiendas agrupadas por el canal que más reciben; promedios ponderados por kg de canal recibida. <b>$/kg vendible</b> = $/kg de canal ÷ rendimiento: lo que cuesta cada kg que llega a la venta.</span></div></section></div>
    <div class="glass tw"><table><thead><tr><th>Tienda</th><th>Canal</th><th>Proveedor</th><th class="n">Kg canal</th><th class="n">$/kg canal</th><th class="n">Rend. acta</th><th class="n">Rend. implícito</th><th class="n">Dif. pts</th><th class="n">$/kg vend. acta</th><th class="n">$/kg vend. implícito</th><th class="n">Realización</th><th class="n">Brecha kg</th><th class="n">Brecha USD</th><th class="n">Trastes/canal</th><th class="n">Acta − trastes</th><th class="n">% tipo A a revisar</th><th class="n">Dif. vs VentasxDpto</th><th>Grupo</th></tr></thead><tbody>
-   ${cr.slice().sort((a,b) => ((a.impl ?? 9) - (a.acta ?? 0)) - ((b.impl ?? 9) - (b.acta ?? 0))).map(x => `<tr><td>${esc(titulo(x.t))}</td><td>Tipo ${x.canal === 'OC' ? 'otro' : x.canal}</td><td>${esc(x.prov)}</td><td class="n">${nf0.format(x.kgC)}</td><td class="n">${fP2(x.p)}</td>
+   ${cr.slice().sort((a,b) => ((a.impl ?? 9) - (a.acta ?? 0)) - ((b.impl ?? 9) - (b.acta ?? 0))).map(x => `<tr><td>${esc(titulo(x.t))}</td><td>${recCorto(x.canal)}</td><td>${esc(x.prov)}</td><td class="n">${nf0.format(x.kgC)}</td><td class="n">${fP2(x.p)}</td>
      <td class="n">${fPct(x.acta)}${x.actaRef ? '<span class="muted">†</span>' : ''}</td><td class="n">${fPct(x.impl)}</td><td class="n">${x.impl != null && x.acta != null ? fPts(x.impl - x.acta) : '—'}</td><td class="n">${fP2(x.cvActa)}</td><td class="n">${fP2(x.cvImpl)}</td>
      <td class="n">${x.real == null ? '—' : `<span class="pill ${x.real < 0.85 ? 'c' : x.real < 0.95 || x.real > 1.05 ? 'w' : 'g'}">${fPct(x.real)}</span>`}</td><td class="n">${x.brecha == null ? '—' : nf0.format(x.brecha)}</td><td class="n">${x.brechaUsd == null ? '—' : fUSD(x.brechaUsd)}</td>
      <td class="n">${fPct(x.pctTr)}</td><td class="n">${fPct(x.actaSinTr)}</td><td class="n">${x.pctSos ? `<span class="pill w">${fPct(x.pctSos)}</span>` : fPct(0)}</td><td class="n">${x.difBase == null ? '—' : fuera.includes(x) ? `<span class="pill w">${nf0.format(x.difBase)}</span>` : nf0.format(x.difBase)}</td>
@@ -1225,7 +1248,7 @@ function vRecepcion(){
    <div class="glass tw"><table><thead><tr><th>Proveedor</th><th class="n">Facturas</th><th class="n">Kg</th><th class="n">Monto USD</th><th class="n">% kg</th><th class="n">$/kg tipo A</th><th class="n">$/kg tipo AA</th><th class="n">$/kg trastes</th><th class="n">Trastes/canal</th><th class="n">Tiendas</th><th>Zonas</th></tr></thead><tbody>
    ${byProv.map(P => `<tr><td title="${esc(titulo(P.prov))}">${esc(P.pc)}</td><td class="n">${P.fac}</td><td class="n">${nf0.format(P.kg)}</td><td class="n">${fUSD(P.usd)}</td><td class="n">${fPct(P.pct)}</td><td class="n">${fP2(P.pA)}</td><td class="n">${fP2(P.pAA)}</td><td class="n">${fP2(P.pT)}</td><td class="n">${fPct(P.tr)}</td><td class="n">${P.tiendas}</td><td>${esc(P.zonas.join(', '))}</td></tr>`).join('')}
    </tbody></table></div>
-   <div class="glass note"><span>Trastes/canal: kg de trastes por cada 100 kg de canal (tipo A + AA + C) recibidos del mismo proveedor.</span></div></section>`;
+   <div class="glass note"><span>Trastes/canal: kg de trastes por cada 100 kg de canal (novillo A, AA y C, vaca, toro y otras canales) recibidos del mismo proveedor.</span></div></section>`;
 
   /* --- Zonas (solo consolidado) --- */
   const zonas = ZONAS.map(z => { const v = L.filter(r => r.zona === z); if (!v.length) return null; const k = sum(v, r => r.kg), cn = kgDe(v, CANAL_REC);
@@ -1320,7 +1343,7 @@ function vRecepcion(){
       o.interaction = { mode:'nearest', intersect:true }; o.plugins.legend.labels.filter = it => !/^Costo/.test(it.text);
       o.scales.x = { ...o.scales.x, type:'linear', min:x0, max:x1, title:{ display:true, text:'USD por kg de canal', color:fg3, font:{ family:FBODY, size:11 } }, ticks:{ ...o.scales.x.ticks, callback:v => '$' + nf2.format(v) } };
       o.scales.y = { ...o.scales.y, min:y0, max:y1, title:{ display:true, text:'Rendimiento del acta', color:fg3, font:{ family:FBODY, size:11 } }, ticks:{ ...o.scales.y.ticks, callback:v => v + '%' } };
-      const ds = ['A','AA','C','OC'].filter(c => pts.some(x => x.canal === c)).map(c => ({ type:'scatter', label:'Canal tipo ' + (c === 'OC' ? 'otro' : c),
+      const ds = CANAL_REC.filter(c => pts.some(x => x.canal === c)).map(c => ({ type:'scatter', label:'Canal ' + recCorto(c),
         data:pts.filter(x => x.canal === c).map(x => ({ x:x.p, y:+(x.acta * 100).toFixed(1), t:x.t, canal:c, cv:x.cvActa })), backgroundColor:C(RCOL[c]) + 'CC', borderColor:C(RCOL[c]),
         pointRadius:pts.filter(x => x.canal === c).map(x => 4 + 9 * Math.sqrt(x.kgC / maxKg)), pointHoverRadius:pts.filter(x => x.canal === c).map(x => 6 + 9 * Math.sqrt(x.kgC / maxKg)) }));
       iso.forEach(c => ds.push({ type:'line', label:'Costo ' + c, iso:c, data:Array.from({ length:21 }, (_, i) => { const p = x0 + (x1 - x0) * i / 20; return { x:p, y:p / c * 100 }; }).filter(d => d.y >= y0 && d.y <= y1),
@@ -1456,11 +1479,24 @@ async function cambiarFecha(id, f){
   S.log.unshift({ ok:true, msg:`Fecha del doc. ${esc(Core.docsKey(d))} (${esc(titulo(d.tienda))}) cambiada a ${fFecha(f)}` });
   fillFilters(); render();
 }
+/* Resumen de la última carga: explica por qué la lista de "por fechar" puede traer menos actas que el Excel */
+function vUltProd(){
+  const u = S.ultProd; if (!u) return '';
+  const H = u.heredadas, fechas = [...new Set(H.map(h => h.fecha))].sort();
+  const det = H.length ? `<details style="margin-top:6px"><summary style="cursor:pointer">Ver las ${H.length} que ya estaban cargadas</summary><div class="tw" style="margin-top:6px"><table><thead><tr><th>Doc.</th><th>Fecha que conservó</th></tr></thead><tbody>${H.slice().sort((a,b)=>a.doc.localeCompare(b.doc)).map(h => `<tr><td class="num">${esc(h.doc)}</td><td class="num">${fFecha(h.fecha)}</td></tr>`).join('')}</tbody></table></div></details>` : '';
+  const una = H.length > 1 && fechas.length === 1 ? ` <b>Ojo:</b> las ${H.length} tienen la misma fecha (${fFecha(fechas[0])}); si en la carga anterior usaste "Aplicar a todas", cámbiala acta por acta en Últimos despostes para que caigan en el día correcto.` : '';
+  return `<div style="font-size:.84rem;line-height:1.5;padding:10px 12px;border-radius:12px;background:rgba(46,125,90,.08)">
+    <b>${esc(u.archivo)}</b>: leí <span class="num">${u.total}</span> producción(es).
+    ${H.length ? `<span class="num">${H.length}</span> ya estaban en el tablero y se actualizaron conservando su fecha (no aparecen aquí porque no les falta nada).` : ''}
+    ${u.delExcel ? `<span class="num">${u.delExcel}</span> traían fecha en el Excel y se guardaron.` : ''}
+    <span class="num">${u.porFechar}</span> son nuevas y esperan fecha abajo.${u.anuladas ? ` <span class="num">${u.anuladas}</span> anulada(s) en el ERP.` : ''}${una}${det}</div>`;
+}
 /* Producciones sin fecha: esperan aquí (solo en este navegador) hasta que se les ponga fecha */
 function vPorFechar(){
   const P = S.pendDesp, conF = P.filter(d => d.fecha).length;
   return `<section class="sec"><div class="sec-h"><h2>Producciones por fechar</h2><p>El Excel no trae la fecha de producción: indícala para que cada acta entre al mes correcto</p></div>
    <div class="glass pad" style="display:flex;flex-direction:column;gap:12px">
+    ${vUltProd()}
     <div class="row" style="align-items:flex-end;gap:10px"><label class="flab" for="pfAll" style="flex:0 1 auto">Misma fecha para todas<input type="date" class="mini fecha" id="pfAll"></label><button class="btn" id="pfApply">Aplicar a todas</button></div>
     <div class="tw"><table><thead><tr><th>Doc.</th><th>Tienda</th><th>Producción</th><th class="n">Kg canal</th><th class="n">Rend. vend.</th><th class="n">Merma</th><th>Fecha de producción</th><th></th></tr></thead><tbody>
     ${P.map((d, i) => { const k = kpiCarga(d), av = d.avisos.filter(x => !/^Sin fecha/.test(x)); return `<tr><td class="num">${esc(Core.docsKey(d))}</td><td>${esc(titulo(d.tienda))}</td><td style="white-space:normal;font-size:.84rem">${esc(d.nombre)}</td><td class="n">${nf1.format(k.kgPadre)}</td><td class="n">${fPct(k.rendVend)}</td><td class="n">${fPct(k.pctMerma)}</td>
@@ -1500,9 +1536,10 @@ async function ingest(files){
           const P = Core.parseProducciones(aoa, res, f.name);
           if (!P.docs.length && !P.anuladas.length) throw new Error('la hoja Detalles no trae producciones con líneas MU (a utilizar) y MP (a producir)');
           // Fecha: la del Excel, la del acta ya cargada con el mismo documento o la que ya se había escrito en "por fechar"
-          const listas = [], porFechar = [];
-          P.docs.forEach(d => { if (!d.fecha) { const ex = S.despostes.find(x => Core.mismoActa(x, d)) || S.pendDesp.find(x => Core.mismoActa(x, d) && x.fecha); if (ex) d.fecha = ex.fecha; }
+          const listas = [], porFechar = [], heredadas = [];
+          P.docs.forEach(d => { if (!d.fecha) { const ex = S.despostes.find(x => Core.mismoActa(x, d)) || S.pendDesp.find(x => Core.mismoActa(x, d) && x.fecha); if (ex) { d.fecha = ex.fecha; heredadas.push(d); } }
             (d.fecha ? listas : porFechar).push(d); });
+          S.ultProd = { archivo:f.name, total:P.docs.length, delExcel:listas.length - heredadas.length, heredadas:heredadas.map(d => ({ doc:Core.docsKey(d), fecha:d.fecha })), porFechar:porFechar.length, anuladas:P.anuladas.length };
           S.pendDesp = S.pendDesp.filter(x => !P.docs.some(d => Core.mismoActa(x, d)) && !P.anuladas.some(a => a.tienda === x.tienda && Core.docsKey(x) === a.doc)).concat(porFechar);
           // Anuladas en el ERP: salen del tablero (en Supabase quedan marcadas como anuladas)
           const quitar = S.despostes.filter(x => P.anuladas.some(a => a.tienda === x.tienda && Core.docsKey(x) === a.doc));
@@ -1580,7 +1617,7 @@ Precio = PMVP del acta o venta $/kg de la familia (tienda, mes)</div><p>Margen =
 Margen %  = Utilidad / Subtotal venta</div><p>Coincide con la columna Margen del VentasxDpto.</p></div>
    <div><h3>Realización</h3><div class="formula">Disponible = Kg comprados × Rend_acta − K − Consumo ± Transf.
 Realización = Kg vendidos de canal / Disponible</div><p>Unidades a kg con el peso del nombre (croqueta 400 g = 0,4 kg).</p></div>
-   <div><h3>Costo de recepción y por kg vendible</h3><div class="formula">$/kg canal    = Σ USD (Divisa) / Σ kg (Cantidad), novillo A + AA + C
+   <div><h3>Costo de recepción y por kg vendible</h3><div class="formula">$/kg canal    = Σ USD (Divisa) / Σ kg (Cantidad), novillo A + AA + C + vaca + toro
 $/kg vendible = $/kg canal / Rendimiento</div><p>Con el rendimiento del acta o con el implícito por la venta. Hoja Liquidaciones de la recepción.</p></div>
    <div><h3>Rendimiento implícito por la venta</h3><div class="formula">Rend_impl = (Kg vendidos canal + K + Consumo − Transf.) / Kg canal recibida
 Grupo: |Rend_impl − Rend_acta| ≤ 5 pts → consistente</div><p>El desposte que respalda lo vendido, mermado y consumido. Supone cava estable en el período.</p></div>
